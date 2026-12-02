@@ -1,0 +1,6 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><link rel="stylesheet" href="popup.css"><title>Life Memory relay</title></head><body>
+<h1>Life Memory<span>Browser relay</span></h1>
+<p id="status" role="status">Connect to your private game.</p>
+<form id="pair"><label>Game address<input id="server" type="url" required placeholder="https://your-computer.ts.net:3210"></label><label>Pairing code<input id="code" autocomplete="off" placeholder="From Connect in the game" required></label><button>Pair this browser</button></form>
+<section id="connected" hidden><label>Google Photos tab<select id="photo-tab"></select></label><button id="current">Import open photo</button><button id="random" class="secondary">Pick a visible photo</button><label class="check"><input id="paused" type="checkbox"> Pause requests from the game</label><button id="check" class="secondary">Check for requests now</button><a id="game" target="_blank" rel="noreferrer">Open game</a><button id="reconnect" class="link">Change connection</button></section>
+<p class="small">Keep Google Photos open. Requests arrive within 30 seconds. Only photos you request are sent, with their visible details. Images are resized to 1600px; your Google login stays here.</p><script type="module" src="popup.js"></script></body></html>
