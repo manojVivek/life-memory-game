@@ -53,7 +53,9 @@ export function createApp({ dataDir = process.env.DATA_DIR || path.join(root, 'd
   async function runJob(id, kind) {
     db.prepare("UPDATE jobs SET state='running',claimed=? WHERE id=?").run(Date.now(), id);
     try {
-      const photo = await browser.capture(kind);
+      // Skip photos already in the game when picking at random.
+      const exclude = db.prepare('SELECT source FROM photos').all().map(p => p.source.split('/photo/')[1]);
+      const photo = await browser.capture(kind, { exclude });
       const result = importPhoto(photo);
       db.prepare("UPDATE jobs SET state='done',result=?,error='' WHERE id=?").run(JSON.stringify(result), id);
     } catch (error) {

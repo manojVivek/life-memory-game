@@ -11,11 +11,11 @@ test('browser-driven request, import, recall, persistence and authorization',asy
   const directory=mkdtempSync(path.join(tmpdir(),'memory-test-'));
   // Stands in for lib/browser.js: the next capture result (or error) is set by the test.
   const photo={source:'https://photos.google.com/u/0/photo/test-id',image:png,metadata:{date:'Nov 1, 2020',location:'Chennai',people:'',rawDetails:'Info\nNov 1, 2020'}};
-  let next=photo,running=false,release;
+  let next=photo,running=false,release,lastOptions;
   const browser={
     async status(){return {running,signedIn:running?true:null,url:null,error:null};},
     async start(){running=true;return this.status();},async stop(){running=false;return this.status();},async restart(){running=true;return this.status();},async show(){running=true;return this.status();},async hide(){running=true;return this.status();},
-    async capture(){await new Promise(r=>release=r);if(next instanceof Error)throw next;return next;},
+    async capture(kind,options){lastOptions=options;await new Promise(r=>release=r);if(next instanceof Error)throw next;return next;},
   };
   const {server,db}=createApp({dataDir:directory,publicUrl:'https://memory.example.ts.net:3210',owner:'owner@example.test',browser});
   await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
@@ -59,6 +59,7 @@ test('browser-driven request, import, recall, persistence and authorization',asy
   next={...photo,image:'data:image/png;base64,aGVsbG8='};
   let failed=await settle((await req('/api/jobs',{method:'POST',body:{kind:'random'}})).data.id);
   assert.equal(failed.state,'failed');assert.match(failed.error,/does not match/);
+  assert.deepEqual(lastOptions.exclude,['test-id']); // already-imported photos are skipped
   next={...photo,source:'http://127.0.0.1/private'};
   failed=await settle((await req('/api/jobs',{method:'POST',body:{kind:'current'}})).data.id);
   assert.match(failed.error,/Google Photos photo/);

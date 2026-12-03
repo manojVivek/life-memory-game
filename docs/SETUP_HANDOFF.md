@@ -14,7 +14,7 @@ Since version 2.0 the server drives its own dedicated Chrome profile over the Ch
 - Owner configuration: `/home/manoj/.config/life-memory/environment` (`TAILNET_OWNER=…`)
 - Database: `data/memory.sqlite` inside the checkout
 - Dedicated browser: Google Chrome, profile `~/.local/share/life-memory/chrome-profile`, DevTools on `127.0.0.1:9223`, window class `LifeMemoryChrome`, kept on `LIFEMEMORY`, an invisible Hyprland headless output (virtual monitor)
-- Hyprland config: `~/.config/hypr/monitors.lua` fixes `LIFEMEMORY` at `20000x0` (1280x900) and pins the laptop screen `eDP-1` at `0x0`
+- Hyprland config: `~/.config/hypr/monitors.lua` fixes `LIFEMEMORY` at `20000x0` (1280x900) and pins the laptop screen `eDP-1` at `0x0`. `~/.config/hypr/hyprland.lua` has `o.window("LifeMemoryChrome", { focus_on_activate = false })` so the window never takes focus.
 
 Tailscale Serve forwards HTTPS port 3210 to the loopback listener. Devices using the game must be on the Tailnet and signed in as the configured owner. The loopback interface is trusted for administration, so `curl http://127.0.0.1:3210/...` works on the server without Tailscale headers. This is a single-user deployment.
 
@@ -47,7 +47,7 @@ Nobody else should type the password: the sign-in is yours to do in that window.
    - If Chrome is not reachable on the DevTools port, it launches it with `hyprctl eval 'hl.exec_cmd(…, { workspace = "<the virtual monitor's active workspace> silent" })'`. The command runs through `uwsm-app`, so Chrome lives in its own systemd scope outside the service and survives service restarts. The service finds the Hyprland session by scanning `/run/user/$UID/hypr/*/.socket.sock`.
    - It keeps the window on the workspace the virtual monitor is showing, and every Hyprland change is wrapped so focus is returned to the monitor that had it before.
    - It reuses a Google Photos tab or opens one (`PUT /json/new`). Google's sign-in or "about" page means the profile is signed out, and the request fails with a "Sign in" message.
-   - It evaluates `lib/capture.js` in the tab (`Runtime.evaluate`). In `random` mode it returns to the library grid if needed and clicks a random loaded, visible thumbnail. It then reads the visible details, downloads the image with the tab's own session, resizes it to a JPEG of at most 1600 px, and returns `{source, metadata, image}`.
+   - It evaluates `lib/capture.js` in the tab (`Runtime.evaluate`). In `random` mode the server first reloads the library (`Page.navigate`). Capture then jumps to a random depth of the whole timeline, weighted towards older photos, and clicks a random on-screen photo thumbnail that is not already in the game (see [How random picks are chosen](#how-random-picks-are-chosen)). It then reads the visible details, downloads the image with the tab's own session, resizes it to a JPEG of at most 1600 px, and returns `{source, metadata, image}`.
 3. The server validates and stores the photo in SQLite. If the same photo is imported again, it updates the stored photo and keeps your saved notes and reviews.
 
 Files:
@@ -78,6 +78,16 @@ API used by the app (all JSON; non-GET requests need `X-Memory-Client: 1`):
 - The server does not ask the browser to run anything except the fixed capture function, and never fetches a client-supplied URL.
 - No AI service is involved. Unknown facts become prompts for you to fill in.
 
+## How random picks are chosen
+
+This is a memory game, so older photos matter most. The Google Photos library is one virtualised, newest-first timeline whose scroll height spans the whole library: in December 2026 it was about 3.8 million px, back to 2009. A random pick:
+
+1. Reloads the library page. Returning from the photo viewer makes Google scroll back to the last viewed photo some time later, which kept picks clustered.
+2. Chooses a depth `minDepth + (1 − minDepth) · √u`, with `u` uniform and `minDepth` 0.03. The likelihood rises linearly with depth, and the newest 3% of the library is never picked at random. Depth is by photo count, not time, so busy years get proportionally more picks.
+3. Jumps there and re-applies the jump if Google moves the grid. It then picks among the on-screen thumbnails labelled "Photo" (videos are skipped) whose media ID is not already in the game, trying up to five depths.
+
+Change the weighting in `lib/capture.js` (`minDepth` and the `√u`) or pass `{ minDepth }` through `browser.capture`. A random pick takes about 7–17 seconds because of the reload. **Import the open photo** (`current`) is unchanged and still imports whatever photo the window shows.
+
 ## Why a virtual monitor
 
 Chrome stops drawing a page whose window is not on screen. On a hidden Hyprland workspace the page reports `document.visibilityState === 'hidden'`. Google Photos' clicks then never navigate, and the full-size image never loads, even when the URL is opened directly. Flags such as `--disable-backgrounding-occluded-windows` do not help, because the compositor sends no frames. The window must be on a workspace that some monitor is actively showing.
@@ -105,6 +115,10 @@ Findings from live runs (Chrome 158, English UI, December 2026). Update this sec
 - **Videos.** Library thumbnails are labelled "Photo – …" or "Video – …". Random selection skips videos, which only give a poster frame.
 - **Info panel timing.** On a freshly opened photo the panel takes a second or more to render; capture waits for its labelled fields (up to about 4 seconds) before reading.
 - **Cold start.** Right after launch the tab may still be redirecting; capture waits for `document.readyState === 'complete'` on `photos.google.com` and gives the grid 2.5 seconds.
+- **Focus.** Hyprland's `focus_on_activate` is on. Google Photos navigation makes Chrome request activation, which pulled focus onto the invisible monitor. The window rule above prevents this, and the server also returns focus after every capture.
+- **Motion photos.** Some viewers have no dated `aria-label` and ignore the first Info click. Capture retries Info once, and in random mode falls back to the clicked thumbnail's label for the date.
+- **Location text.** The place field can include "Estimated location" and "Learn more"; only the first line is kept.
+- **Image load time.** On a freshly loaded page the full-size image can take several seconds; capture waits up to about 10 seconds.
 - **Probing a change.** With the browser running you can inspect the live page through `http://127.0.0.1:9223` (for example `curl -s http://127.0.0.1:9223/json/list`, or a CDP client calling `Runtime.evaluate`). Then update `lib/capture.js` and its fixture in `test/capture.test.js`.
 
 ## Run from a checkout
@@ -144,6 +158,12 @@ Add the virtual monitor to `~/.config/hypr/monitors.lua`, adjusting `eDP-1` to t
 ```lua
 hl.monitor({ output = "eDP-1", mode = "preferred", position = "0x0", scale = omarchy_monitor_scale })
 hl.monitor({ output = "LIFEMEMORY", mode = "1280x900@30", position = "20000x0", scale = 1 })
+```
+
+And add this to `~/.config/hypr/hyprland.lua`, so the hidden window can never take focus:
+
+```lua
+o.window("LifeMemoryChrome", { focus_on_activate = false })
 ```
 
 The unit uses `KillMode=process`, so restarting the service leaves the browser running.
