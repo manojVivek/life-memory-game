@@ -2,6 +2,8 @@
 
 A private photo recall game with a Chrome/Brave/Edge extension that relays images and visible metadata from a signed-in Google Photos tab. No Google API key, Google password, or AI service is required.
 
+For installation, first-import verification, service deployment, backups, and troubleshooting, see the [setup handoff](docs/SETUP_HANDOFF.md).
+
 ## Open the deployed app
 
 **https://manoj-linux.phoenix-lionfish.ts.net:3210** (connect your device to Tailscale).
