@@ -6,7 +6,7 @@ For installation, first-import verification, service deployment, backups, and tr
 
 ## Open the deployed app
 
-**https://manoj-linux.phoenix-lionfish.ts.net:3210** (connect your device to Tailscale).
+**https://manoj-maclinux.phoenix-lionfish.ts.net:3210** (connect your device to Tailscale).
 
 The Node server listens only on `127.0.0.1:3210`. Tailscale Serve provides HTTPS on Tailnet port 3210. The app checks the Tailscale owner identity. Existing Serve ports are preserved; Funnel/public internet hosting is not enabled.
 
@@ -15,12 +15,12 @@ The Node server listens only on `127.0.0.1:3210`. Tailscale Serve provides HTTPS
 1. Open **Connect** in the game and download the extension ZIP. Extract it.
 2. In desktop Chrome/Brave/Edge, open the Extensions page (`chrome://extensions`, `brave://extensions`, or `edge://extensions`), enable **Developer mode**, and choose **Load unpacked**. Select the extracted `life-memory-relay` folder containing `manifest.json`.
 3. Generate a pairing code in the game. Open the extension popup, paste the game URL and code, and allow access to that server. Codes expire after 10 minutes and work once.
-4. Open Google Photos in the same browser, sign in, and open a photo. In the extension, select the desired tab if several are open and click **Import open photo**.
+4. Open Google Photos in the same browser, sign in, and open a photo. In the extension, select the desired tab if several are open and click **Import open photo**. Later requests open a Google Photos tab on their own if none is open.
 5. In the game, choose **Start today’s session**. Use **Pick a photo from browser** to request another photo remotely. Requests are checked every 30 seconds. The popup's **Check for requests now** runs immediately.
 
 For random selection, leave a library or album with photo thumbnails loaded. Selection is random among visible links; it does not scan your complete gallery. Browse to an older date or album to vary the pool. The extension may navigate that tab and open/close its Info panel. If random capture fails, opening an individual photo and importing it is the fallback. Pause the relay in its popup or disconnect it in the game.
 
-The extension must run in a desktop Chromium browser. You can play the web game on a phone through Tailscale while the paired desktop browser remains open. Installation and Google sign-in are user actions; they cannot be bundled into a server deployment.
+The extension must run in a desktop Chromium browser. You can play the web game on a phone through Tailscale while the paired desktop browser remains open. On this machine Chrome starts at login on Google Photos (workspace 9, via `~/.config/hypr/autostart.lua`); the server does not launch the browser itself. See [Keeping the browser available](docs/SETUP_HANDOFF.md#keeping-the-browser-available). Installation and Google sign-in are user actions; they cannot be bundled into a server deployment.
 
 ## What becomes a question
 
@@ -65,6 +65,6 @@ tailscale serve --https=3210 off
 
 ## Validation and limitations
 
-`npm test` covers authorization/origin protection, one-time pairing, revoked credentials, job claiming, image validation, imports/deduplication, corrections, and review scheduling. Browser UI checks use synthetic data that is removed after checking. Signed-in Google Photos extraction requires live validation after installing the extension; it has not been confirmed against this user's gallery.
+`npm test` covers authorization/origin protection, one-time pairing, revoked credentials, job claiming, image validation, imports/deduplication, corrections, and review scheduling. Browser UI checks use synthetic data that is removed after checking. Signed-in Google Photos extraction was verified live on 2026-12-03 (Chrome 158, English UI): image, date with year, place, and filename. Google's viewer details that the extractor depends on are recorded in [Live Google Photos notes](docs/SETUP_HANDOFF.md#live-google-photos-notes).
 
 Implementation references: [Chrome cross-origin requests](https://developer.chrome.com/docs/extensions/develop/concepts/network-requests), [extension service-worker lifecycle](https://developer.chrome.com/docs/extensions/develop/concepts/service-workers/lifecycle).

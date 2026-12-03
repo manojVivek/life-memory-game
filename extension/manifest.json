@@ -1,11 +1,11 @@
 {
   "manifest_version": 3,
   "name": "Life Memory · Google Photos relay",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "minimum_chrome_version": "120",
   "description": "Send photos and visible details from your Google Photos tab to your private Life Memory game.",
   "permissions": ["storage", "scripting", "alarms"],
-  "host_permissions": ["https://photos.google.com/*", "https://*.googleusercontent.com/*"],
+  "host_permissions": ["https://photos.google.com/*"],
   "optional_host_permissions": ["https://*.ts.net/*", "http://127.0.0.1/*", "http://localhost/*"],
   "background": { "service_worker": "background.js", "type": "module" },
   "action": { "default_popup": "popup.html", "default_title": "Life Memory relay" }

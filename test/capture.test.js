@@ -7,6 +7,7 @@ function fixture({details='Info\nNov 1, 2020\nLocation\nChennai\nDescription\nFa
   const pane={tagName:'ASIDE',innerText:details,textContent:details,getBoundingClientRect:rect,getAttribute:()=>null};
   globalThis.location={pathname:photo?'/photo/test':'/',href:'https://photos.google.com/photo/test'};
   globalThis.getComputedStyle=()=>({display:'block',visibility:'visible'});
+  globalThis.fetch=async()=>({ok:true,blob:async()=>new Blob([new Uint8Array([255,216,255])],{type:'image/jpeg'})});
   globalThis.document={body:{innerText:details},querySelectorAll(selector){if(selector==='img')return [img];if(selector.startsWith('[role="complementary"]'))return [pane];return [];}};
 }
 test('capture reads a full photo and visible metadata without inventing people or dishes',async()=>{
@@ -14,7 +15,7 @@ test('capture reads a full photo and visible metadata without inventing people o
   assert.equal(result.source,'https://photos.google.com/photo/test');
   assert.equal(result.metadata.date,'Nov 1, 2020');assert.equal(result.metadata.location,'Chennai');
   assert.equal(result.metadata.description,'Family lunch');assert.equal(result.metadata.filename,'IMG_123.jpg');
-  assert.equal(result.metadata.people,undefined);assert.equal(result.metadata.dish,undefined);
+  assert.equal(result.imageData,'data:image/jpeg;base64,/9j/');assert.equal(result.metadata.people,undefined);assert.equal(result.metadata.dish,undefined);
 });
 test('capture leaves absent facts blank and rejects non-photo pages',async()=>{
   fixture({details:'Info\nAdd a description\nAdd a location'});

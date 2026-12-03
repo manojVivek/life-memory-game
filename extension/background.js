@@ -5,20 +5,36 @@ async function api(config, path, body) {
   const response=await fetch(config.server+path,{method:'POST',headers:{'Content-Type':'application/json','X-Memory-Client':'1',...(config.token?{Authorization:`Bearer ${config.token}`}:{})},body:JSON.stringify(body),signal:AbortSignal.timeout(20000)});
   const data=await response.json();if(!response.ok) throw new Error(data.error||`Server returned ${response.status}`);return data;
 }
+const PHOTOS_URL='https://photos.google.com/';
+function waitForTab(tabId, timeout=30000) {
+  return new Promise((resolve,reject)=>{
+    const done=(fn,value)=>{clearTimeout(timer);chrome.tabs.onUpdated.removeListener(listener);fn(value);};
+    const listener=(id,info,tab)=>{if(id===tabId&&info.status==='complete')done(resolve,tab);};
+    const timer=setTimeout(()=>done(reject,new Error('Google Photos took too long to load. Try again.')),timeout);
+    chrome.tabs.onUpdated.addListener(listener);
+    chrome.tabs.get(tabId).then(tab=>{if(tab.status==='complete')done(resolve,tab);},error=>done(reject,error));
+  });
+}
+// Use the chosen Photos tab; if none is open (e.g. after a browser restart), open one in the background.
+async function photosTab(config) {
+  const tabs=await chrome.tabs.query({url:PHOTOS_URL+'*'});
+  const existing=tabs.find(t=>t.id===config.photoTab)||tabs.find(t=>t.active)||tabs[0];
+  if(existing) return existing;
+  const windows=await chrome.windows.getAll({windowTypes:['normal']});
+  const opened=windows.length?await chrome.tabs.create({url:PHOTOS_URL,active:false}):(await chrome.windows.create({url:PHOTOS_URL,focused:false})).tabs[0];
+  const tab=await waitForTab(opened.id);
+  if(!tab.url?.startsWith(PHOTOS_URL)) throw new Error('Sign in to Google Photos in this browser, then try again.');
+  await new Promise(resolve=>setTimeout(resolve,2500)); // let the library grid render its thumbnails
+  await chrome.storage.local.set({photoTab:tab.id});
+  return tab;
+}
 async function capture(mode, config) {
-  const tabs=await chrome.tabs.query({url:'https://photos.google.com/*'});
-  const tab=tabs.find(t=>t.id===config.photoTab)||tabs.find(t=>t.active)||tabs[0];
-  if(!tab) throw new Error('Open Google Photos in this browser and sign in first.');
+  const tab=await photosTab(config);
   const results=await chrome.scripting.executeScript({target:{tabId:tab.id},func:captureGooglePhoto,args:[mode]});
+  if(results[0]?.error) throw new Error(results[0].error.message||String(results[0].error));
   const data=results[0]?.result;
-  if(!data?.imageUrl) throw new Error('Could not read the photo. Open one photo and try again.');
-  const url=new URL(data.imageUrl);
-  if(url.protocol!=='https:'||!url.hostname.endsWith('.googleusercontent.com')) throw new Error('Unexpected image host');
-  const response=await fetch(url.href,{credentials:'omit',redirect:'error',signal:AbortSignal.timeout(20000)});
-  if(!response.ok) throw new Error('Could not download this photo. Reopen it in Google Photos and retry.');
-  if(Number(response.headers.get('content-length'))>25*1024*1024) throw new Error('Image is too large to relay.');
-  const blob=await response.blob();
-  if(blob.size>25*1024*1024) throw new Error('Image is too large to relay.');
+  if(!data?.imageData?.startsWith('data:image/')) throw new Error('Could not read the photo. Open one photo and try again.');
+  const blob=await (await fetch(data.imageData)).blob();
   const bitmap=await createImageBitmap(blob);
   const scale=Math.min(1,1600/Math.max(bitmap.width,bitmap.height));
   const canvas=new OffscreenCanvas(Math.max(1,Math.round(bitmap.width*scale)),Math.max(1,Math.round(bitmap.height*scale)));
@@ -35,11 +51,11 @@ async function poll() {
   busy=true;
   try {
     const tabs=await chrome.tabs.query({url:'https://photos.google.com/*'});
-    const {job}=await api(config,'/api/relay/poll',{error:tabs.length?'':'Open Google Photos in this browser'});
+    const {job}=await api(config,'/api/relay/poll',{error:''});
     if(job){
       try {const photo=await capture(job.kind,config);await api(config,`/api/relay/jobs/${job.id}`,photo);await status('Photo sent. Your game is ready.');}
       catch(error){await api(config,`/api/relay/jobs/${job.id}`,{error:error.message});throw error;}
-    } else await status(tabs.length?'Connected · waiting for a photo request':'Connected · open Google Photos to import');
+    } else await status(tabs.length?'Connected · waiting for a photo request':'Connected · Google Photos opens when a photo is requested');
   } catch(error){await status(error.message,true);} finally{busy=false;}
 }
 async function ensureAlarm(){if(!await chrome.alarms.get('relay'))await chrome.alarms.create('relay',{periodInMinutes:0.5});}
