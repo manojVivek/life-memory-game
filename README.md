@@ -1,70 +1,48 @@
 # Life Memory
 
-A private photo recall game with a Chrome/Brave/Edge extension that relays images and visible metadata from a signed-in Google Photos tab. No Google API key, Google password, or AI service is required.
+A private, phone-first photo recall game built from your Google Photos library. The server drives its own dedicated Chrome profile to pick photos from Google Photos. There is no Google API key, no browser extension, and no AI service.
 
-For installation, first-import verification, service deployment, backups, and troubleshooting, see the [setup handoff](docs/SETUP_HANDOFF.md).
+Installation, the one-time browser sign-in, operations, backups, and troubleshooting are in the [setup handoff](docs/SETUP_HANDOFF.md).
 
-## Open the deployed app
+## Open the app
 
-**https://manoj-maclinux.phoenix-lionfish.ts.net:3210** (connect your device to Tailscale).
+**https://manoj-maclinux.phoenix-lionfish.ts.net:3210**. Connect the phone or computer to Tailscale with the owner account. On iPhone, Share → **Add to Home Screen** makes it open like an app.
 
-The Node server listens only on `127.0.0.1:3210`. Tailscale Serve provides HTTPS on Tailnet port 3210. The app checks the Tailscale owner identity. Existing Serve ports are preserved; Funnel/public internet hosting is not enabled.
+The Node server listens only on `127.0.0.1:3210`. Tailscale Serve provides HTTPS on Tailnet port 3210, and the app checks the Tailscale owner identity. Funnel (public internet) is not enabled.
 
-## Connect your desktop browser
+## How photos arrive
 
-1. Open **Connect** in the game and download the extension ZIP. Extract it.
-2. In desktop Chrome/Brave/Edge, open the Extensions page (`chrome://extensions`, `brave://extensions`, or `edge://extensions`), enable **Developer mode**, and choose **Load unpacked**. Select the extracted `life-memory-relay` folder containing `manifest.json`.
-3. Generate a pairing code in the game. Open the extension popup, paste the game URL and code, and allow access to that server. Codes expire after 10 minutes and work once.
-4. Open Google Photos in the same browser, sign in, and open a photo. In the extension, select the desired tab if several are open and click **Import open photo**. Later requests open a Google Photos tab on their own if none is open.
-5. In the game, choose **Start today’s session**. Use **Pick a photo from browser** to request another photo remotely. Requests are checked every 30 seconds. The popup's **Check for requests now** runs immediately.
+Ask for a photo in the app. The server opens Google Photos in a dedicated Chrome profile (`~/.local/share/life-memory/chrome-profile`) and controls it over the Chrome DevTools Protocol on `127.0.0.1:9223`. The window lives on `LIFEMEMORY`, an invisible Hyprland virtual monitor, so it never appears on your screen unless you ask (**Settings → Show on computer**). A random request picks among the library thumbnails that have loaded. The server reads the visible date, place, description, and filename, and stores a JPEG of at most 1600 px. Your browser setup lives in the app's **Settings**: status, show and hide, start, stop, restart.
 
-For random selection, leave a library or album with photo thumbnails loaded. Selection is random among visible links; it does not scan your complete gallery. Browse to an older date or album to vary the pool. The extension may navigate that tab and open/close its Info panel. If random capture fails, opening an individual photo and importing it is the fallback. Pause the relay in its popup or disconnect it in the game.
-
-The extension must run in a desktop Chromium browser. You can play the web game on a phone through Tailscale while the paired desktop browser remains open. On this machine Chrome starts at login on Google Photos (workspace 9, via `~/.config/hypr/autostart.lua`); the server does not launch the browser itself. See [Keeping the browser available](docs/SETUP_HANDOFF.md#keeping-the-browser-available). Installation and Google sign-in are user actions; they cannot be bundled into a server deployment.
+The profile needs one Google sign-in, done by you in that window. After that the server can start, stop, and reuse the browser on its own whenever a photo is requested, as long as the computer is on and logged in to its desktop. The game itself keeps working from the phone even when the browser is closed.
 
 ## What becomes a question
 
-- Dates and places when found in visible metadata.
-- Who was there, dishes, and personal stories, supplied and corrected by you.
-- Raw visible Info text is retained in **Your memories → Add details → Original details** for inspection.
-- No AI guesses are marked as correct. Recall is self-rated. Forgotten photos return in 10 minutes; hard ones in one day; remembered ones after 3 days initially, then doubling up to 90 days.
-- Up to five due photos are chosen for a session; when none are due, practice is available. The initial prompt varies among available details. You can also select any of the five prompts per photo, save a memory, skip, or end the session.
+- Dates and places, when Google Photos shows them.
+- Who was there, dishes, and personal stories, which you add and correct.
+- Raw visible Info text is kept with each memory for inspection.
+- Nothing is guessed by AI. Recall is self-rated. Forgotten photos return in 10 minutes and hard ones in one day. Remembered ones return after 3 days at first, then the gap doubles up to 90 days.
 
-Extraction currently recognizes English Info labels and common English/ISO dates. It depends on Google's page layout, which can change. Missing/ambiguous metadata remains blank; correct imported details before treating them as ground truth. Displayed photos are copied as JPEGs up to 1600 pixels, not archived as originals. Images and metadata are only relayed on an explicit capture request.
+Extraction recognizes English Google Photos labels and depends on Google's page layout, which can change. Known layout details are recorded in [Live Google Photos notes](docs/SETUP_HANDOFF.md#live-google-photos-notes). Missing details stay blank.
 
 ## Run and maintain
 
-Requires Node.js >=22.13 with `node:sqlite` and Python 3 for ZIP packaging. No npm dependencies.
+Requires Node.js 22.13 or later and Google Chrome with Hyprland for the browser window. There are no npm dependencies.
 
 ```sh
-npm run package:extension
 npm test
 npm start
-```
-
-Local development: http://127.0.0.1:3210. For a different deployment, set `PUBLIC_URL`, `PORT`, `TAILNET_OWNER`, and optionally adapt the default address in `extension/popup.js`. Set the matching loopback host allowlist if changing the local port. `TAILNET_OWNER` is the Tailscale login email allowed to open the UI; it is required for a private multi-user Tailnet deployment. Pairing tokens are generated by the app, stored hashed on the server and in extension-local storage in the browser, and revocable. The relay only accepts fixed capture operations, never arbitrary script execution or arbitrary fetch URLs. The server accepts image bytes and never fetches a client-supplied URL.
-
-Installed service:
-
-```sh
 systemctl --user status life-memory
 systemctl --user restart life-memory
 journalctl --user -u life-memory -n 50
 ```
 
-The systemd user service restarts on failure and is enabled at boot (user lingering is enabled on this machine). Deployment configuration is in `deploy/life-memory.service`; the Tailnet owner lives in `~/.config/life-memory/environment`.
+Configuration is in `deploy/life-memory.service` and `~/.config/life-memory/environment` (`TAILNET_OWNER`). Data lives in the ignored `data/memory.sqlite`, which holds personal photos, notes, and reviews. Stop the service before copying `data/` for a backup. Removing a memory does not touch the Google Photos original.
 
-Data lives in ignored `data/memory.sqlite`, with SQLite WAL files. It includes personal photos, notes, reviews, and device credential hashes. To back up, stop the service and copy the entire `data/` directory, then restart. Removing a photo deletes its game record and reviews, not the Google Photos original. SQLite pages/backups are not securely erased by deletion. Nothing is uploaded to an AI service.
+## Security notes
 
-To stop hosting only this app:
+The DevTools port is loopback-only, but any program running as this user can control the dedicated Chrome profile and its Google session through it. Your main Chrome profile is not involved. The server only runs a fixed capture function in the page and never fetches client-supplied URLs.
 
-```sh
-systemctl --user disable --now life-memory
-tailscale serve --https=3210 off
-```
+## Validation
 
-## Validation and limitations
-
-`npm test` covers authorization/origin protection, one-time pairing, revoked credentials, job claiming, image validation, imports/deduplication, corrections, and review scheduling. Browser UI checks use synthetic data that is removed after checking. Signed-in Google Photos extraction was verified live on 2026-12-03 (Chrome 158, English UI): image, date with year, place, and filename. Google's viewer details that the extractor depends on are recorded in [Live Google Photos notes](docs/SETUP_HANDOFF.md#live-google-photos-notes).
-
-Implementation references: [Chrome cross-origin requests](https://developer.chrome.com/docs/extensions/develop/concepts/network-requests), [extension service-worker lifecycle](https://developer.chrome.com/docs/extensions/develop/concepts/service-workers/lifecycle).
+`npm test` covers host, origin, and owner checks, browser control endpoints, server-run requests (with a fake browser), image validation, deduplication that keeps notes, corrections, review scheduling, and capture extraction fixtures. On 2026-12-03, live random captures from the owner's library ran through the deployed service against real Chrome 158 on the virtual monitor: date, place and filename were read, in about 2 s warm and 6–7 s from a stopped browser. Signed-out detection, start, stop, restart, show and hide, and keeping the user's focus were checked the same way.

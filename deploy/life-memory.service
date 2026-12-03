@@ -1,5 +1,5 @@
 [Unit]
-Description=Life Memory game and browser relay
+Description=Life Memory game and its Google Photos browser
 After=network-online.target
 
 [Service]
@@ -8,12 +8,18 @@ WorkingDirectory=/home/manoj/workspace/life-memory-game
 ExecStart=/usr/bin/node /home/manoj/workspace/life-memory-game/server.js
 Environment=PORT=3210
 Environment=PUBLIC_URL=https://manoj-maclinux.phoenix-lionfish.ts.net:3210
+# The server launches its own Chrome profile through Hyprland onto the invisible LIFEMEMORY
+# virtual monitor and drives it over DevTools on this port (127.0.0.1 only).
+Environment=BROWSER_DEBUG_PORT=9223
+Environment=BROWSER_OUTPUT=LIFEMEMORY
 EnvironmentFile=/home/manoj/.config/life-memory/environment
 Restart=on-failure
 RestartSec=5
 UMask=0077
 NoNewPrivileges=true
 PrivateTmp=true
+# Keep Chrome running when the service restarts; it is launched outside this unit via Hyprland.
+KillMode=process
 
 [Install]
 WantedBy=default.target

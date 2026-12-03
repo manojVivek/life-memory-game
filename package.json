@@ -1,8 +1,13 @@
 {
   "name": "life-memory-game",
-  "version": "1.0.0",
+  "version": "2.0.0",
   "private": true,
   "type": "module",
-  "engines": { "node": ">=22.13" },
-  "scripts": { "start": "node server.js", "test": "node --test", "package:extension": "python3 scripts/package-extension.py" }
+  "engines": {
+    "node": ">=22.13"
+  },
+  "scripts": {
+    "start": "node server.js",
+    "test": "node --test"
+  }
 }

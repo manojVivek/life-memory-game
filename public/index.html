@@ -1,8 +1,65 @@
 <!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#12211d"><title>Life Memory · A little closer to your moments</title><link rel="icon" href="/icon.svg"><link rel="stylesheet" href="/style.css"></head>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" media="(prefers-color-scheme: light)" content="#f6f2e8">
+<meta name="theme-color" media="(prefers-color-scheme: dark)" content="#101c17">
+<meta name="color-scheme" content="dark light">
+<meta name="description" content="A private photo recall game. Rediscover the details of your life, one photo at a time.">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Life Memory">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="format-detection" content="telephone=no">
+<title>Life Memory</title>
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="icon" href="/icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<link rel="stylesheet" href="/style.css">
+</head>
 <body>
-<header><a href="#play" class="brand"><span class="brand-mark" aria-hidden="true">✳</span><span>life memory<small>A LITTLE CLOSER TO YOUR MOMENTS</small></span></a><nav aria-label="Main navigation"><a href="#play">Play</a><a href="#library">Your memories</a><a href="#connect">Connect</a></nav><span class="private">Private on your Tailnet</span></header>
-<main id="app"><p class="loading">Opening your memory box…</p></main>
-<div id="toast" role="status" hidden></div>
-<footer><span>Little details. Lasting memories.</span><span>Your photos stay on your server.</span></footer>
-<script type="module" src="/app.js"></script></body></html>
+<a class="skip-link" href="#app">Skip to content</a>
+
+<header class="topbar">
+  <a href="#play" class="brand" aria-label="Life Memory, home">
+    <svg class="brand-mark" viewBox="0 0 24 24" aria-hidden="true"><g fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"><path d="M12 3v18M4.2 7.5l15.6 9M4.2 16.5l15.6-9"/></g></svg>
+    <span>life memory</span>
+  </a>
+</header>
+
+<main id="app" tabindex="-1"><p class="loading">Opening your memory box…</p></main>
+
+<nav class="tabbar" aria-label="Main">
+  <a href="#play" data-tab="play">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3.5l2.3 5.4 5.7.5-4.3 3.8 1.3 5.6-5-3-5 3 1.3-5.6L4 9.4l5.7-.5z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></svg>
+    <span>Play</span>
+  </a>
+  <a href="#memories" data-tab="memories">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><g fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round"><rect x="3.5" y="5" width="17" height="14" rx="3"/><path d="M4 16l4.5-4.5 4 4 2.5-2.5 5 5"/><circle cx="15.5" cy="9.5" r="1.4"/></g></svg>
+    <span>Memories</span>
+  </a>
+  <a href="#settings" data-tab="settings">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><g fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 7h9M17 7h3M4 12h3M11 12h9M4 17h11M19 17h1"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="12" r="2"/><circle cx="17" cy="17" r="2"/></g></svg>
+    <span>Settings</span>
+    <i class="tab-badge" id="settings-badge" hidden><span class="sr-only">needs attention</span></i>
+  </a>
+</nav>
+
+<div id="toast" role="status" aria-live="polite" hidden></div>
+
+<dialog id="sheet" aria-labelledby="sheet-title" aria-describedby="sheet-body">
+  <form method="dialog">
+    <h2 id="sheet-title"></h2>
+    <p id="sheet-body"></p>
+    <div class="sheet-actions">
+      <button class="btn btn-danger" value="confirm" id="sheet-confirm"></button>
+      <button class="btn btn-quiet" value="cancel">Cancel</button>
+    </div>
+  </form>
+</dialog>
+
+<noscript><p class="loading">Life Memory needs JavaScript to run.</p></noscript>
+<script type="module" src="/app.js"></script>
+</body>
+</html>

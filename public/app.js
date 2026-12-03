@@ -1,77 +1,534 @@
-const app=document.querySelector('#app');
-const escape=value=>String(value??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-let state,session=null,current=null,questionIndex=0,revealed=false,routeVersion=0,refreshing=false;
-let pairing=null;
-async function api(path,body,method=body===undefined?'GET':'POST') {
-  const response=await fetch(path,{method,headers:{'Content-Type':'application/json','X-Memory-Client':'1'},...(body!==undefined?{body:JSON.stringify(body)}:{})});
-  const data=await response.json();if(!response.ok)throw new Error(data.error);return data;
+// Life Memory — phone-first client. Vanilla JS, no build step.
+const app = document.querySelector('#app');
+const esc = value => String(value ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
+const icon = {
+  close: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>',
+  back: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14.5 5.5L8 12l6.5 6.5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+  chevron: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9.5 5.5L16 12l-6.5 6.5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+  plus: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>',
+  alert: '<svg viewBox="0 0 24 24" aria-hidden="true"><g fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.8v5M12 16.2v.1"/></g></svg>',
+  spark: '<svg viewBox="0 0 24 24" aria-hidden="true"><g fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M12 3v18M4.2 7.5l15.6 9M4.2 16.5l15.6-9"/></g></svg>'
+};
+
+const SHORT = { date: 'When', location: 'Where', people: 'Who', dish: 'Food', description: 'Story' };
+const SESSION_SIZE = 5;
+
+let state = null;
+let session = null;      // { ids, index, results, returnTo, done }
+let current = null;      // photo being recalled, with questions[]
+let questionIndex = 0;
+let revealed = false;
+let guess = '';
+let routeVersion = 0;
+let dismissedJob = null;
+try { dismissedJob = sessionStorage.getItem('lm.dismissedJob'); } catch {}
+
+// ---------- API ----------
+async function api(path, body, method = body === undefined ? 'GET' : 'POST') {
+  let response;
+  try {
+    response = await fetch(path, {
+      method,
+      headers: { 'Content-Type': 'application/json', 'X-Memory-Client': '1' },
+      ...(body !== undefined ? { body: JSON.stringify(body) } : {})
+    });
+  } catch {
+    throw new Error('Can’t reach Life Memory right now. Check your connection and try again.');
+  }
+  let data = null;
+  try { data = await response.json(); } catch {}
+  if (!response.ok) {
+    const error = new Error(data?.error || 'Something went wrong. Please try again.');
+    error.status = response.status;
+    throw error;
+  }
+  return data ?? {};
 }
+
+// ---------- Small helpers ----------
 let toastTimer;
-function toast(text){const el=document.querySelector('#toast');el.textContent=text;el.hidden=false;clearTimeout(toastTimer);toastTimer=setTimeout(()=>el.hidden=true,6000);}
-const due=()=>state.photos.filter(p=>p.due<=Date.now());
-const online=()=>state.devices.some(d=>Date.now()-d.seen<75000);
-const when=value=>new Date(value).toLocaleDateString(undefined,{month:'short',day:'numeric'});
-function jobHtml(){const job=state.jobs[0];if(!job||Date.now()-job.created>240000)return '';return `<div class="job" role="status">${job.state==='done'?'Photo added to your memories.':job.state==='failed'?escape(job.error):'Waiting for your browser… Keep Google Photos open. The relay checks every 30 seconds.'}</div>`;}
-function requestButtons(){return `<button data-action="request" data-kind="random" class="secondary" ${state.devices.length?'':'disabled'}>Pick a photo from browser</button>`;}
-function renderHome(){
-  const count=state.photos.length;
-  app.innerHTML=`<section class="hero"><div class="hero-copy"><div class="eyebrow">Your daily moment of remembering</div><h1>A little closer<br>to your moments.</h1><p class="lead">The places. The people. That incredible meal.<br>Rediscover the details of your life, one photo at a time.</p><div class="actions">${count?`<button data-action="start">${due().length?'Start today’s session':'Practice your memories'}</button>`:'<a class="button" href="#connect">Connect Google Photos</a>'}${requestButtons()}</div><p class="note">${count?'Five photos. A few quiet minutes. Go at your own pace.':'Connect your browser, bring in a few photos, and make this space yours.'}</p></div><div class="intro-photo ${count?'with-photo':''}">${count?`<img src="${state.photos[0].image}" alt="A moment from your memory collection">`:'<span class="flower" aria-hidden="true">✳</span><span class="photo-label">There’s a story in every photo.</span>'}</div></section>${jobHtml()}<section class="stats" aria-label="Your progress"><div class="stat"><strong>${count}</strong><span>memories collected</span></div><div class="stat"><strong>${due().length}</strong><span>ready to revisit</span></div><div class="stat"><strong>${state.reviews}</strong><span>moments revisited</span></div></section>`;
+function toast(text) {
+  const el = document.querySelector('#toast');
+  el.textContent = text;
+  el.hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { el.hidden = true; }, 5000);
 }
-function renderLibrary(){
-  app.innerHTML=`<div class="section-head"><div><div class="eyebrow">Your own little time capsule</div><h1>Your memories</h1><p class="muted">Add the details only you know. They’ll become questions next time.</p></div><div class="actions">${requestButtons()}<button data-action="request" data-kind="current" class="secondary" ${state.devices.length?'':'disabled'}>Import open photo</button></div></div>${jobHtml()}${state.photos.length?`<div class="grid">${state.photos.map((p,i)=>`<article class="memory-card"><img src="${p.image}" alt="Memory ${i+1}" loading="lazy"><div class="card-body"><h3>${escape(p.notes.location||p.metadata.location||'A moment to remember')}</h3><p class="muted">${escape(p.notes.date||p.metadata.date||'Date waiting to be remembered')}</p><div class="actions"><button class="small" data-action="single" data-id="${p.id}">Revisit</button><a class="button secondary" href="#edit/${p.id}">Add details</a><button class="ghost" data-action="delete" data-id="${p.id}">Remove</button></div></div></article>`).join('')}</div>`:'<div class="empty"><h2>Your story starts with a photo.</h2><p>Pair the browser relay to bring your first memory here.</p><a class="button" href="#connect">Set up your connection</a></div>'}`;
+
+function confirmSheet({ title, body, confirmLabel }) {
+  const sheet = document.querySelector('#sheet');
+  if (!sheet || typeof sheet.showModal !== 'function') return Promise.resolve(window.confirm(`${title}\n\n${body}`));
+  sheet.querySelector('#sheet-title').textContent = title;
+  sheet.querySelector('#sheet-body').textContent = body;
+  sheet.querySelector('#sheet-confirm').textContent = confirmLabel;
+  sheet.returnValue = 'cancel';
+  return new Promise(resolve => {
+    sheet.addEventListener('close', () => resolve(sheet.returnValue === 'confirm'), { once: true });
+    sheet.showModal();
+  });
 }
-function renderConnect(){
-  app.innerHTML=`<div class="section-head"><div><div class="eyebrow">A bridge to your photo library</div><h1>Bring your memories home.</h1><p class="lead">Connect once. Then request photos from the game, with your Google Photos tab open.</p></div></div><div class="connect-grid"><section class="panel"><h2>Set up the browser relay</h2><ol class="steps"><li><strong>Install the extension on your computer</strong>Download and unzip the relay. In Chrome, Brave, or Edge, open the Extensions page, turn on Developer mode, choose <b>Load unpacked</b>, and select the extracted <b>life-memory-relay</b> folder.<br><a class="button secondary" href="/extension.zip">Download browser extension</a></li><li><strong>Pair it with this game</strong>Open the extension from your browser toolbar. Paste this game address and a pairing code.<p class="server-address">${escape(state.publicUrl)}</p><button data-action="pair" class="small">${pairing?'Generate a new code':'Create pairing code'}</button><div id="pairing">${pairing?`<code class="code">${escape(pairing.code)}</code><span class="note">Single use · expires in 10 minutes</span>`:''}</div></li><li><strong>Open Google Photos and request a memory</strong>Sign into Google Photos in that browser. Open a photo and choose <b>Import open photo</b>, or open an album or library and choose <b>Pick a visible photo</b>. Keep the tab open for requests from this game.</li></ol><p class="note">The relay currently reads English Google Photos labels. It samples loaded, visible thumbnails, not your entire library. You can play on your phone while the paired desktop browser stays open.</p></section><div><section class="panel"><h3>${online()?'Your browser is connected':'Browser connection'}</h3><p class="muted">Photos are copied to this server at up to 1600px, along with visible details. Your Google password and session cookies stay in your browser.</p>${state.devices.length?state.devices.map(d=>`<div class="device"><strong>${escape(d.name)}</strong><p class="muted">${Date.now()-d.seen<75000?'Connected recently':`Last seen ${new Date(d.seen).toLocaleString()}`}</p>${d.error?`<p class="error">${escape(d.error)}</p>`:''}<button class="ghost" data-action="revoke" data-id="${d.id}">Disconnect browser</button></div>`).join(''):'<p class="muted">No browser paired yet.</p>'}</section><section class="panel connection-note"><h3>A memory, not an AI guess</h3><p class="muted">Dates and places become prompts when the browser exposes them. People, dishes, and stories can be filled in by you. Reveal the saved detail, then decide how well you remembered.</p><p class="muted">No photos are sent to an AI service.</p></section></div></div>`;
-}
-async function loadPhoto(id){
-  current=await api(`/api/photos/${id}`);
-  const known=current.questions.map((q,i)=>q.answer?i:-1).filter(i=>i>=0);
-  questionIndex=known.length?known[Math.floor(Math.random()*known.length)]:4;
-  revealed=false;
-}
-function renderGame(){
-  if(!session||!current)return;
-  const q=current.questions[questionIndex];
-  app.innerHTML=`<div class="session-top"><button class="ghost" data-action="end">End session</button><span>Memory ${session.index+1} of ${session.ids.length}</span><div class="progress" aria-hidden="true">${session.ids.map((_,i)=>`<i class="${i<=session.index?'done':''}"></i>`).join('')}</div></div><section class="game"><div class="game-photo"><img src="/api/photos/${current.id}/image" alt="Your memory photo — recall its details"></div><div class="game-question"><div class="eyebrow">Take a moment. Look a little closer.</div><label for="question">Choose a detail to recall</label><select id="question">${current.questions.map((x,i)=>`<option value="${i}" ${i===questionIndex?'selected':''}>${escape(x.prompt)}</option>`).join('')}</select><h2>${escape(q.prompt)}</h2><p class="muted">${escape(q.hint)}</p><label for="guess">Your recollection</label><textarea id="guess" placeholder="What comes back to you?"></textarea><div class="actions"><button data-action="reveal">Reveal saved detail</button><button class="ghost" data-action="skip">Skip photo</button></div><div id="answer" hidden></div></div></section>`;
-  document.querySelector('#question').onchange=e=>{questionIndex=Number(e.target.value);revealed=false;renderGame();};
-}
-function reveal(){
-  if(revealed)return;revealed=true;const q=current.questions[questionIndex],answer=document.querySelector('#answer');
-  answer.hidden=false;answer.className='answer';
-  answer.innerHTML=`<p class="eyebrow">${escape(q.source)}</p><p class="saved">${escape(q.answer||'This detail is yours to add.')}</p>${q.answer?'<p class="note">Judge your own recall. Imported details may need correcting.</p>':'<p class="muted">Save what you remember, and revisit it another day.</p>'}<label for="remembered">Save or correct this detail</label><input id="remembered" value="${escape(q.answer||document.querySelector('#guess').value)}" maxlength="1000"><button data-action="save-answer" class="ghost">Save this memory</button><p class="note">How did recalling this photo feel?</p><div class="ratings"><button class="secondary" data-action="rate" data-rating="again">Forgot · revisit soon</button><button class="secondary" data-action="rate" data-rating="hard">With a hint · tomorrow</button><button data-action="rate" data-rating="easy">Remembered</button></div>`;
-}
-async function advance(rating){
-  if(rating)await api(`/api/photos/${current.id}/review`,{rating});
-  session.index++;
-  if(session.index>=session.ids.length){const total=session.ids.length;session=null;current=null;state=await api('/api/state');app.innerHTML=`<section class="empty"><div class="eyebrow">A little time, well remembered</div><h1>Keep the moments close.</h1><p class="lead">You’ve reached the end of your ${total}-photo session.<br>Your saved details will be here next time.</p><a class="button" href="#library">Visit your memory collection</a><button class="secondary" data-action="home">Back to today</button></section>`;return;}
-  await loadPhoto(session.ids[session.index]);renderGame();
-}
-async function renderEdit(id,version){const photo=await api(`/api/photos/${id}`);if(version!==routeVersion)return;
-  app.innerHTML=`<div class="section-head"><div><div class="eyebrow">The details only you know</div><h1>Give this moment a story.</h1></div><a href="#library" class="button secondary">Back to memories</a></div><div class="edit-layout"><div><img src="/api/photos/${id}/image" alt="Photo whose details you are editing"><p class="note">Imported ${when(photo.imported)} · <a href="${escape(photo.source)}" target="_blank" rel="noreferrer">Open in Google Photos</a></p></div><section class="panel"><form id="details-form">${photo.questions.map(q=>`<label for="field-${q.key}">${escape(q.prompt)}</label>${q.key==='description'?`<textarea id="field-${q.key}" name="${q.key}" maxlength="1000">${escape(q.answer)}</textarea>`:`<input id="field-${q.key}" name="${q.key}" value="${escape(q.answer)}" maxlength="1000">`}`).join('')}<div class="actions"><button>Save details</button></div></form><details><summary>Original details from the browser</summary><p class="note">These can include interface text. Confirm useful details above.</p><pre>${escape(photo.metadata.rawDetails||'No details panel was available.')}</pre></details></section></div>`;
-  document.querySelector('#details-form').onsubmit=async e=>{e.preventDefault();try{await api(`/api/photos/${id}/notes`,Object.fromEntries(new FormData(e.target)));toast('Memory saved. These details will appear in future questions.');}catch(error){toast(error.message);}};
-}
-async function render(){const version=++routeVersion;const route=location.hash.slice(1)||'play';session=null;current=null;
-  document.querySelectorAll('nav a').forEach(a=>{if(a.hash==='#'+route.split('/')[0])a.setAttribute('aria-current','page');else a.removeAttribute('aria-current');});
-  try{state=await api('/api/state');if(version!==routeVersion)return;if(route==='connect')renderConnect();else if(route==='library')renderLibrary();else if(route.startsWith('edit/'))await renderEdit(route.split('/')[1],version);else renderHome();}catch(error){app.innerHTML=`<div class="empty"><h2>Couldn’t open your memories</h2><p>${escape(error.message)}</p><button data-action="home">Try again</button></div>`;}
-}
-app.addEventListener('click',async event=>{const button=event.target.closest('[data-action]');if(!button)return;button.disabled=true;
-  try{const action=button.dataset.action;
-    if(action==='home'||action==='end'){location.hash='play';await render();}
-    if(action==='pair'){pairing=await api('/api/pairing',{});renderConnect();}
-    if(action==='request'){await api('/api/jobs',{kind:button.dataset.kind});state=await api('/api/state');toast('Photo requested. Keep Google Photos open in your paired browser.');if(location.hash==='#library')renderLibrary();else renderHome();}
-    if(action==='start'||action==='single'){
-      const candidates=due().length?due():state.photos;
-      const ids=action==='single'?[button.dataset.id]:candidates.map(p=>p.id).sort(()=>Math.random()-.5).slice(0,5);
-      if(!ids.length)throw new Error('Import a photo to start');session={ids,index:0};await loadPhoto(ids[0]);renderGame();
-    }
-    if(action==='reveal')reveal();
-    if(action==='save-answer'){const value=document.querySelector('#remembered').value;await api(`/api/photos/${current.id}/notes`,{[current.questions[questionIndex].key]:value});current=await api(`/api/photos/${current.id}`);toast('Detail saved for next time.');}
-    if(action==='rate')await advance(button.dataset.rating);
-    if(action==='skip')await advance();
-    if(action==='delete'&&confirm('Remove this photo and its saved memories from the game? Your Google Photos original stays in place.')){await api(`/api/photos/${button.dataset.id}`,undefined,'DELETE');await render();}
-    if(action==='revoke'){await api(`/api/devices/${button.dataset.id}`,undefined,'DELETE');await render();}
-  }catch(error){toast(error.message);}finally{button.disabled=false;}
+document.querySelector('#sheet')?.addEventListener('click', event => {
+  if (event.target === event.currentTarget) event.currentTarget.close('cancel'); // tap on the backdrop
 });
-window.addEventListener('hashchange',render);
-setInterval(async()=>{if(!state||session||refreshing||document.hidden||location.hash.startsWith('#edit'))return;refreshing=true;try{const next=await api('/api/state');const changed=JSON.stringify([next.photos,next.devices.map(d=>[d.id,Date.now()-d.seen<75000,d.error]),next.jobs])!==JSON.stringify([state.photos,state.devices.map(d=>[d.id,Date.now()-d.seen<75000,d.error]),state.jobs]);state=next;if(changed){if(location.hash==='#connect')renderConnect();else if(location.hash==='#library')renderLibrary();else renderHome();}}catch{}finally{refreshing=false;}},5000);
+
+const plural = (n, one, many = one + 's') => `${n} ${n === 1 ? one : many}`;
+const shortDate = value => new Date(value).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
+function ago(time) {
+  const minutes = Math.round((Date.now() - time) / 60000);
+  if (minutes < 1) return 'just now';
+  if (minutes < 60) return `${minutes} min ago`;
+  if (minutes < 1440) return `${Math.round(minutes / 60)} hr ago`;
+  return shortDate(time);
+}
+function greeting() {
+  const hour = new Date().getHours();
+  return hour < 5 ? 'Good evening' : hour < 12 ? 'Good morning' : hour < 18 ? 'Good afternoon' : 'Good evening';
+}
+function shuffle(list) {
+  const out = [...list];
+  for (let i = out.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [out[i], out[j]] = [out[j], out[i]]; }
+  return out;
+}
+
+const photos = () => state?.photos ?? [];
+const jobs = () => state?.jobs ?? [];
+const due = () => photos().filter(p => p.due <= Date.now());
+const isActive = job => job && (job.state === 'pending' || job.state === 'running');
+const activeJob = () => jobs().find(isActive) || null;
+const photoTitle = p => p.notes?.location || p.metadata?.location || 'A moment to remember';
+const photoDate = p => p.notes?.date || p.metadata?.date || '';
+
+// The server's own browser that fetches photos. `state.browser` may be missing on older servers.
+function connection() {
+  const b = state?.browser;
+  if (!b || typeof b !== 'object') return { level: 'unknown', title: 'Checking the photo connection…', detail: 'Status isn’t available yet.' };
+  if (!b.running) return { level: 'off', title: 'Photo browser is off', detail: b.error || 'Turn it on to bring in new photos. Playing with the memories you already have works either way.', banner: 'New photos are paused — the photo browser is off.' };
+  if (b.signedIn === false) return { level: 'attention', title: 'Sign-in needed', detail: 'The photo browser is open but isn’t signed in to Google Photos.', banner: 'Google Photos needs a quick sign-in before new photos can arrive.' };
+  if (b.error) return { level: 'attention', title: 'Something needs a look', detail: b.error, banner: 'The photo connection needs a quick look.' };
+  if (b.signedIn === null || b.signedIn === undefined) return { level: 'unknown', title: 'Photo browser is on', detail: 'Checking the Google Photos sign-in…' };
+  return { level: 'ok', title: 'Connected to Google Photos', detail: 'New photos can be added whenever you like.' };
+}
+
+function parseRoute() {
+  const [raw = '', id = ''] = location.hash.slice(1).split('/');
+  const alias = { '': 'play', library: 'memories', connect: 'settings', setup: 'settings', edit: 'memory' };
+  const name = alias[raw] ?? raw;
+  return ['play', 'session', 'memories', 'memory', 'settings'].includes(name) ? { name, id } : { name: 'play', id: '' };
+}
+
+function updateChrome(route = parseRoute()) {
+  const tab = route.name === 'memory' ? 'memories' : route.name === 'session' ? 'play' : route.name;
+  document.querySelectorAll('.tabbar a').forEach(a => {
+    if (a.dataset.tab === tab) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current');
+  });
+  document.body.classList.toggle('in-session', route.name === 'session');
+  const badge = document.querySelector('#settings-badge');
+  if (badge) badge.hidden = !connection().banner;
+}
+
+// ---------- Shared fragments ----------
+function attentionHtml() {
+  const c = connection();
+  if (!c.banner) return '';
+  return `<a class="notice" href="#settings"><span class="notice-icon">${icon.alert}</span><span class="notice-text">${esc(c.banner)}<b>Open Settings</b></span><span class="notice-go">${icon.chevron}</span></a>`;
+}
+
+function jobHtml({ failures = true } = {}) {
+  const job = jobs()[0];
+  if (!job) return '';
+  if (isActive(job)) {
+    return `<div class="job" role="status"><span class="spinner" aria-hidden="true"></span><div><strong>${job.kind === 'current' ? 'Importing the open photo…' : 'Finding a photo for you…'}</strong><span>Usually ready in under half a minute.</span></div></div>`;
+  }
+  if (failures && job.state === 'failed' && job.id !== dismissedJob && Date.now() - job.created < 15 * 60000) {
+    return `<div class="job job-failed" role="status"><span class="notice-icon">${icon.alert}</span><div><strong>That photo didn’t make it</strong><span>${esc(job.error || 'Something interrupted the import.')}</span><div class="job-actions"><button class="btn btn-small btn-secondary" data-action="request" data-kind="${esc(job.kind)}">Try again</button><a class="btn btn-small btn-quiet" href="#settings">Settings</a><button class="btn btn-small btn-quiet" data-action="dismiss-job" data-id="${esc(job.id)}">Dismiss</button></div></div></div>`;
+  }
+  return '';
+}
+
+function addPhotoButton(cls = 'btn-secondary') {
+  return `<button class="btn ${cls}" data-action="request" data-kind="random" ${activeJob() ? 'disabled' : ''}>${icon.plus}<span>Pick a photo</span></button>`;
+}
+
+// ---------- Play ----------
+function renderPlay() {
+  const count = photos().length, ready = due().length;
+  if (!count) {
+    app.innerHTML = `<section class="screen">
+      <div class="welcome">
+        <div class="welcome-art" aria-hidden="true">${icon.spark}</div>
+        <p class="eyebrow">Welcome</p>
+        <h1>Your story starts with a photo.</h1>
+        <p class="lead">Bring in a photo from your Google Photos, add the details only you know, and come back to remember them.</p>
+        <div class="stack-actions">${addPhotoButton('btn-primary btn-large')}</div>
+      </div>
+      ${jobHtml()}${attentionHtml()}
+    </section>`;
+    return;
+  }
+  const cover = (due()[0] || photos()[0]);
+  const sessionCount = Math.min(SESSION_SIZE, ready || count);
+  app.innerHTML = `<section class="screen">
+    <p class="eyebrow">${greeting()}</p>
+    <article class="today">
+      <div class="today-photo"><img src="${esc(cover.image)}" alt="One of your memories"><span class="pill">${ready ? `${plural(ready, 'memory', 'memories')} ready` : 'All caught up'}</span></div>
+      <div class="today-copy">
+        <h1>${ready ? 'A few quiet minutes with your memories.' : 'Nothing is due — practice anytime.'}</h1>
+        <p class="lead">${ready ? `${plural(sessionCount, 'photo')}. Look closely, recall a detail, then see how you did.` : `Revisit ${plural(sessionCount, 'photo')} just for the pleasure of it.`}</p>
+        <button class="btn btn-primary btn-large btn-block" data-action="start">${ready ? 'Start today’s session' : 'Practice your memories'}</button>
+      </div>
+    </article>
+    <section class="stats" aria-label="Your progress">
+      <div class="stat"><strong>${count}</strong><span>${count === 1 ? 'memory' : 'memories'}</span></div>
+      <div class="stat"><strong>${ready}</strong><span>ready today</span></div>
+      <div class="stat"><strong>${Number(state.reviews) || 0}</strong><span>revisited</span></div>
+    </section>
+    <section class="card add-card">
+      <div><h2>Add a new memory</h2><p class="muted">Bring in another photo from your Google Photos.</p></div>
+      ${addPhotoButton()}
+    </section>
+    ${jobHtml()}${attentionHtml()}
+  </section>`;
+}
+
+// ---------- Memories ----------
+function renderMemories() {
+  const list = photos();
+  app.innerHTML = `<section class="screen">
+    <div class="screen-head">
+      <div><h1>Memories</h1><p class="muted">${list.length ? `${plural(list.length, 'photo')} · tap one to add the details only you know` : 'Your own little time capsule'}</p></div>
+      ${list.length ? addPhotoButton('btn-secondary btn-small') : ''}
+    </div>
+    ${jobHtml()}${attentionHtml()}
+    ${list.length ? `<ul class="grid">${list.map((p, i) => `<li><a class="memory" href="#memory/${esc(p.id)}">
+        <span class="memory-photo"><img src="${esc(p.image)}" alt="Memory ${i + 1}: ${esc(photoTitle(p))}" loading="lazy">${p.due <= Date.now() ? '<span class="pill">Ready</span>' : ''}</span>
+        <span class="memory-title">${esc(photoTitle(p))}</span>
+        <span class="memory-date">${esc(photoDate(p) || 'Add a date')}</span>
+      </a></li>`).join('')}</ul>` : `<div class="empty"><div class="welcome-art" aria-hidden="true">${icon.spark}</div><h2>No memories yet</h2><p class="muted">Pick a photo from your Google Photos to begin.</p>${addPhotoButton('btn-primary')}</div>`}
+  </section>`;
+}
+
+// ---------- Memory detail ----------
+async function renderMemory(id, version) {
+  const photo = await api(`/api/photos/${encodeURIComponent(id)}`);
+  if (version !== routeVersion) return;
+  const title = photo.notes?.location || photo.metadata?.location || 'A moment to remember';
+  const source = /^https:\/\//.test(photo.source || '') ? photo.source : '';
+  app.innerHTML = `<section class="screen detail">
+    <a class="back" href="#memories">${icon.back}<span>Memories</span></a>
+    <div class="detail-layout">
+      <figure class="detail-photo"><img src="/api/photos/${esc(photo.id)}/image" alt="The photo for this memory"></figure>
+      <div class="detail-main">
+        <h1>${esc(title)}</h1>
+        <p class="muted">Added ${esc(shortDate(photo.imported))}${source ? ` · <a href="${esc(source)}" target="_blank" rel="noreferrer noopener">Open in Google Photos</a>` : ''}</p>
+        <button class="btn btn-secondary btn-block" data-action="single" data-id="${esc(photo.id)}">Revisit this memory</button>
+        <form id="details-form" class="card form">
+          <h2>The details only you know</h2>
+          <p class="muted">Whatever you save here becomes a question next time.</p>
+          ${photo.questions.map(q => `<div class="field"><label for="field-${esc(q.key)}">${esc(q.prompt)}</label>${q.key === 'description'
+            ? `<textarea id="field-${esc(q.key)}" name="${esc(q.key)}" maxlength="1000" rows="4">${esc(q.answer)}</textarea>`
+            : `<input id="field-${esc(q.key)}" name="${esc(q.key)}" value="${esc(q.answer)}" maxlength="1000" autocomplete="off">`}</div>`).join('')}
+          <button class="btn btn-primary btn-block">Save details</button>
+        </form>
+        <details class="card disclosure"><summary>Original details from Google Photos</summary><p class="muted">These can include stray text from the page. Copy anything useful into the fields above.</p><pre>${esc(photo.metadata?.rawDetails || 'No extra details came with this photo.')}</pre></details>
+        <button class="btn btn-quiet btn-danger-text btn-block" data-action="delete" data-id="${esc(photo.id)}">Remove from Life Memory</button>
+      </div>
+    </div>
+  </section>`;
+  document.querySelector('#details-form').addEventListener('submit', async event => {
+    event.preventDefault();
+    const button = event.target.querySelector('button');
+    button.disabled = true;
+    try {
+      await api(`/api/photos/${encodeURIComponent(id)}/notes`, Object.fromEntries(new FormData(event.target)));
+      toast('Saved. These details will show up in future sessions.');
+    } catch (error) { toast(error.message); } finally { button.disabled = false; }
+  });
+}
+
+// ---------- Settings (everything technical lives here) ----------
+function renderSettings() {
+  const c = connection(), b = state?.browser || null, running = Boolean(b?.running);
+  const recent = jobs().slice(0, 5);
+  const standalone = window.matchMedia?.('(display-mode: standalone)').matches || navigator.standalone === true;
+  const jobLabel = job => `${job.kind === 'current' ? 'Open photo' : 'Picked photo'} · ${job.state === 'done' ? 'added' : job.state === 'failed' ? 'didn’t work' : 'in progress'}`;
+  app.innerHTML = `<section class="screen settings">
+    <div class="screen-head"><div><h1>Settings</h1><p class="muted">Everything behind the scenes, in one place.</p></div></div>
+
+    <section class="card" aria-labelledby="set-connection">
+      <h2 id="set-connection">Google Photos connection</h2>
+      <div class="status status-${c.level}" role="status"><i class="status-dot" aria-hidden="true"></i><div><strong>${esc(c.title)}</strong><span>${esc(c.detail)}</span></div></div>
+      ${b && running && b.signedIn === false ? `<div class="callout"><strong>Sign in once on your computer</strong><ol><li>Be at the computer that runs Life Memory.</li><li>Tap <b>Show on computer</b> below. The photo browser appears on that computer’s screen.</li><li>Sign in to Google Photos in that window, then tap <b>Hide</b>.</li></ol><p>You only need to do this once. This page updates by itself when it’s done.</p></div>` : ''}
+      <p class="muted">Life Memory keeps its own Chrome window on your computer, out of sight, and uses it to fetch photos from your Google Photos library. It turns on by itself when you ask for a photo.</p>
+      <div class="row-actions">
+        ${running
+          ? `<button class="btn btn-secondary" data-action="browser" data-op="show">Show on computer</button><button class="btn btn-quiet" data-action="browser" data-op="hide">Hide</button><button class="btn btn-secondary" data-action="browser" data-op="restart">Restart browser</button><button class="btn btn-quiet" data-action="browser" data-op="stop">Turn off</button>`
+          : `<button class="btn btn-primary" data-action="browser" data-op="start">Turn on photo browser</button>`}
+      </div>
+      ${b?.url ? `<p class="fineprint">Currently open: <span class="mono">${esc(b.url)}</span></p>` : ''}
+    </section>
+
+    <section class="card" aria-labelledby="set-add">
+      <h2 id="set-add">Add photos</h2>
+      <div class="setting-row"><div><strong>Pick a photo</strong><span>Chooses one from your Google Photos library.</span></div><button class="btn btn-secondary btn-small" data-action="request" data-kind="random" ${activeJob() ? 'disabled' : ''}>Pick</button></div>
+      <div class="setting-row"><div><strong>Import the open photo</strong><span>Brings in whichever photo is open in the photo browser on your computer.</span></div><button class="btn btn-secondary btn-small" data-action="request" data-kind="current" ${activeJob() ? 'disabled' : ''}>Import</button></div>
+      ${jobHtml({ failures: false })}
+      ${recent.length ? `<h3>Recent requests</h3><ul class="log">${recent.map(job => `<li class="log-${esc(job.state)}"><i class="status-dot" aria-hidden="true"></i><div><strong>${esc(jobLabel(job))}</strong>${job.state === 'failed' && job.error ? `<span>${esc(job.error)}</span>` : ''}</div><time>${esc(ago(job.created))}</time></li>`).join('')}</ul>` : ''}
+    </section>
+
+    ${standalone ? '' : `<section class="card" aria-labelledby="set-install">
+      <h2 id="set-install">Keep it on your home screen</h2>
+      <p class="muted">On iPhone, open this page in Safari, tap <b>Share</b>, then <b>Add to Home Screen</b>. On Android, open the browser menu and choose <b>Add to Home screen</b>. Life Memory then opens full screen like any other app.</p>
+    </section>`}
+
+    <section class="card" aria-labelledby="set-privacy">
+      <h2 id="set-privacy">Privacy</h2>
+      <ul class="bullets">
+        <li>Your photos and notes are stored on your own computer, at up to 1600px.</li>
+        <li>Only you can open this app, over your private network.</li>
+        <li>Nothing is sent to an AI service. Dates and places come from what Google Photos shows; the rest is yours to add.</li>
+        <li>Your Google sign-in stays inside the photo browser on your computer.</li>
+        <li>Removing a memory here never touches the original in Google Photos.</li>
+      </ul>
+    </section>
+
+    <section class="card" aria-labelledby="set-about">
+      <h2 id="set-about">About</h2>
+      <dl class="facts">
+        <div><dt>Memories</dt><dd>${photos().length}</dd></div>
+        <div><dt>Times revisited</dt><dd>${Number(state?.reviews) || 0}</dd></div>
+        ${state?.publicUrl ? `<div><dt>App address</dt><dd class="mono">${esc(state.publicUrl)}</dd></div>` : ''}
+      </dl>
+    </section>
+  </section>`;
+}
+
+// ---------- Session ----------
+async function loadPhoto(id) {
+  current = await api(`/api/photos/${encodeURIComponent(id)}`);
+  const known = current.questions.map((q, i) => (q.answer ? i : -1)).filter(i => i >= 0);
+  questionIndex = known.length ? known[Math.floor(Math.random() * known.length)] : Math.min(4, current.questions.length - 1);
+  revealed = false;
+  guess = '';
+}
+
+function renderGame() {
+  if (!session || !current) return;
+  const total = session.ids.length, q = current.questions[questionIndex];
+  const panel = revealed
+    ? `<div class="answer">
+        <p class="eyebrow">${esc(q.source)}</p>
+        <p class="answer-text ${q.answer ? '' : 'answer-empty'}">${esc(q.answer || 'This detail is yours to add.')}</p>
+        ${guess.trim() ? `<p class="your-guess"><span>You recalled</span>${esc(guess.trim())}</p>` : ''}
+        <div class="field"><label for="remembered">${q.answer ? 'Not quite right? Correct it' : 'Save what you remember'}</label>
+          <div class="inline-save"><input id="remembered" value="${esc(q.answer || guess.trim())}" maxlength="1000" autocomplete="off"><button class="btn btn-secondary" data-action="save-answer">Save</button></div>
+        </div>
+      </div>`
+    : `<div class="field"><label for="guess">Your recollection <span class="optional">optional</span></label><textarea id="guess" rows="3" placeholder="What comes back to you?">${esc(guess)}</textarea></div>`;
+  const actions = revealed
+    ? `<p class="action-label" id="rate-label">How well did you remember?</p>
+       <div class="ratings" role="group" aria-labelledby="rate-label">
+        <button class="btn rate rate-again" data-action="rate" data-rating="again"><b>Forgot</b><span>Soon again</span></button>
+        <button class="btn rate rate-hard" data-action="rate" data-rating="hard"><b>Partly</b><span>Tomorrow</span></button>
+        <button class="btn rate rate-easy" data-action="rate" data-rating="easy"><b>Got it</b><span>In a while</span></button>
+       </div>`
+    : `<div class="reveal-row"><button class="btn btn-quiet" data-action="skip">Skip</button><button class="btn btn-primary btn-large" data-action="reveal">Reveal</button></div>`;
+  app.innerHTML = `<section class="session" aria-label="Memory ${session.index + 1} of ${total}">
+    <div class="session-bar">
+      <button class="icon-btn" data-action="end" aria-label="End session">${icon.close}</button>
+      <div class="progress" role="progressbar" aria-label="Session progress" aria-valuemin="0" aria-valuemax="${total}" aria-valuenow="${session.index + 1}">${session.ids.map((_, i) => `<i class="${i < session.index ? 'done' : i === session.index ? 'now' : ''}"></i>`).join('')}</div>
+      <span class="session-count">${session.index + 1} of ${total}</span>
+    </div>
+    <div class="session-body">
+      <figure class="session-photo"><img src="/api/photos/${esc(current.id)}/image" alt="Your memory photo. Look closely and recall its details."></figure>
+      <div class="session-panel">
+        <div class="chips" role="group" aria-label="Choose a detail to recall">${current.questions.map((x, i) => `<button class="chip" data-action="question" data-index="${i}" aria-pressed="${i === questionIndex}">${esc(SHORT[x.key] || x.prompt)}${x.answer ? '<i aria-hidden="true"></i><span class="sr-only"> (has a saved answer)</span>' : ''}</button>`).join('')}</div>
+        <h2 class="prompt">${esc(q.prompt)}</h2>
+        <p class="muted hint">${esc(q.hint)}</p>
+        ${panel}
+      </div>
+    </div>
+    <div class="action-bar">${actions}</div>
+  </section>`;
+  app.querySelector('#guess')?.addEventListener('input', event => { guess = event.target.value; });
+}
+
+function renderSummary() {
+  const results = session.results, total = session.ids.length;
+  const n = rating => results.filter(r => r === rating).length;
+  const single = total === 1;
+  app.innerHTML = `<section class="session summary">
+    <div class="welcome">
+      <div class="welcome-art" aria-hidden="true">${icon.spark}</div>
+      <p class="eyebrow">A little time, well remembered</p>
+      <h1>${single ? 'Memory revisited.' : 'Session complete.'}</h1>
+      <p class="lead">${single ? 'Your saved details will be here next time.' : `You spent time with ${plural(total, 'memory', 'memories')}. Your saved details will be here next time.`}</p>
+      ${results.some(r => r !== 'skipped') ? `<div class="stats" aria-label="How this session went">
+        <div class="stat"><strong>${n('easy')}</strong><span>got it</span></div>
+        <div class="stat"><strong>${n('hard')}</strong><span>partly</span></div>
+        <div class="stat"><strong>${n('again')}</strong><span>forgot</span></div>
+      </div>` : ''}
+      <div class="stack-actions">
+        <button class="btn btn-primary btn-large btn-block" data-action="end">${session.returnTo.startsWith('#memory') ? 'Back to this memory' : 'Done'}</button>
+        <a class="btn btn-quiet btn-block" href="#memories">Browse your memories</a>
+      </div>
+    </div>
+  </section>`;
+}
+
+async function startSession(ids, returnTo) {
+  if (!ids.length) throw new Error('Add a photo first, then come back to play.');
+  session = { ids, index: 0, results: [], returnTo, done: false };
+  await loadPhoto(ids[0]);
+  if (parseRoute().name === 'session') await render(); else location.hash = 'session';
+}
+
+async function advance(rating) {
+  if (rating) await api(`/api/photos/${encodeURIComponent(current.id)}/review`, { rating });
+  session.results.push(rating || 'skipped');
+  session.index++;
+  if (session.index >= session.ids.length) {
+    session.done = true;
+    current = null;
+    renderSummary();
+    window.scrollTo(0, 0);
+    api('/api/state').then(next => applyState(next)).catch(() => {});
+    return;
+  }
+  await loadPhoto(session.ids[session.index]);
+  renderGame();
+  window.scrollTo(0, 0);
+}
+
+function endSession() {
+  const target = session?.returnTo || '#play';
+  session = null; current = null;
+  location.replace(target);
+}
+
+// ---------- Rendering & state ----------
+function renderRoute(route = parseRoute()) {
+  if (route.name === 'settings') renderSettings();
+  else if (route.name === 'memories') renderMemories();
+  else renderPlay();
+}
+
+function applyState(next, { rerender = false } = {}) {
+  const previous = state;
+  if (previous) {
+    for (const job of next.jobs ?? []) {
+      const before = previous.jobs?.find(j => j.id === job.id);
+      if (!isActive(before)) continue;
+      if (job.state === 'done') toast('A new memory just arrived.');
+      else if (job.state === 'failed') toast('That photo didn’t make it. You can try again.');
+    }
+  }
+  const snapshot = s => JSON.stringify([s?.photos, s?.jobs, s?.browser, s?.reviews]);
+  const changed = snapshot(previous) !== snapshot(next);
+  state = next;
+  const route = parseRoute();
+  updateChrome(route);
+  if (rerender && changed && ['play', 'memories', 'settings'].includes(route.name) && !document.querySelector('#sheet')?.open) renderRoute(route);
+}
+
+async function render() {
+  const version = ++routeVersion, route = parseRoute();
+  updateChrome(route);
+  if (route.name === 'session') {
+    if (!session) { location.replace('#play'); return; }
+    if (session.done) renderSummary(); else renderGame();
+    window.scrollTo(0, 0);
+    return;
+  }
+  session = null; current = null;
+  try {
+    applyState(await api('/api/state'));
+    if (version !== routeVersion) return;
+    if (route.name === 'memory') await renderMemory(route.id, version); else renderRoute(route);
+  } catch (error) {
+    if (version !== routeVersion) return;
+    app.innerHTML = `<section class="screen"><div class="empty"><h2>${error.status === 404 ? 'That memory isn’t here anymore' : 'Couldn’t open your memories'}</h2><p class="muted">${esc(error.message)}</p>${error.status === 404 ? '<a class="btn btn-primary" href="#memories">Back to memories</a>' : '<button class="btn btn-primary" data-action="retry">Try again</button>'}</div></section>`;
+  }
+  if (version === routeVersion) window.scrollTo(0, 0);
+}
+
+let pollTimer, polling = false;
+function schedulePoll(delay) {
+  clearTimeout(pollTimer);
+  pollTimer = setTimeout(poll, delay ?? (activeJob() ? 1500 : 6000));
+}
+async function poll() {
+  if (state && !document.hidden && !polling) {
+    polling = true;
+    try { applyState(await api('/api/state'), { rerender: true }); } catch {} finally { polling = false; }
+  }
+  schedulePoll();
+}
+
+// ---------- Actions ----------
+const actions = {
+  retry: () => render(),
+  end: () => endSession(),
+  async start() {
+    const pool = due().length ? due() : photos();
+    await startSession(shuffle(pool.map(p => p.id)).slice(0, SESSION_SIZE), '#play');
+  },
+  single: button => startSession([button.dataset.id], `#memory/${button.dataset.id}`),
+  question(button) { questionIndex = Number(button.dataset.index); revealed = false; renderGame(); },
+  reveal() { revealed = true; renderGame(); app.querySelector('.answer')?.scrollIntoView({ block: 'nearest', behavior: 'auto' }); },
+  async 'save-answer'() {
+    const value = document.querySelector('#remembered').value;
+    await api(`/api/photos/${encodeURIComponent(current.id)}/notes`, { [current.questions[questionIndex].key]: value });
+    current = await api(`/api/photos/${encodeURIComponent(current.id)}`);
+    renderGame();
+    toast('Saved for next time.');
+  },
+  rate: button => advance(button.dataset.rating),
+  skip: () => advance(),
+  async request(button) {
+    await api('/api/jobs', { kind: button.dataset.kind });
+    applyState(await api('/api/state'));
+    renderRoute();
+    schedulePoll(1200);
+  },
+  'dismiss-job'(button) {
+    dismissedJob = button.dataset.id;
+    try { sessionStorage.setItem('lm.dismissedJob', dismissedJob); } catch {}
+    renderRoute();
+  },
+  async browser(button) {
+    const op = button.dataset.op;
+    if (!['start', 'stop', 'restart', 'show', 'hide'].includes(op)) return;
+    const status = await api(`/api/browser/${op}`, {});
+    if (status && typeof status === 'object' && 'running' in status) state = { ...state, browser: status };
+    updateChrome();
+    if (parseRoute().name === 'settings') renderSettings();
+    toast({ stop: 'Photo browser turned off.', restart: 'Photo browser restarted.', show: 'The photo browser is now on your computer’s screen.', hide: 'Photo browser hidden again.', start: 'Photo browser is on.' }[op]);
+    schedulePoll(1500);
+  },
+  async delete(button) {
+    const ok = await confirmSheet({ title: 'Remove this memory?', body: 'The photo and the details you saved will be removed from Life Memory. The original stays in Google Photos.', confirmLabel: 'Remove memory' });
+    if (!ok) return;
+    await api(`/api/photos/${encodeURIComponent(button.dataset.id)}`, undefined, 'DELETE');
+    toast('Memory removed.');
+    location.replace('#memories');
+  }
+};
+
+app.addEventListener('click', async event => {
+  const button = event.target.closest('[data-action]');
+  if (!button || button.disabled) return;
+  const action = actions[button.dataset.action];
+  if (!action) return;
+  button.disabled = true;
+  button.setAttribute('aria-busy', 'true');
+  try { await action(button); } catch (error) { toast(error.message); } finally {
+    if (button.isConnected) { button.disabled = false; button.removeAttribute('aria-busy'); }
+  }
+});
+
+window.addEventListener('hashchange', () => { render().then(() => app.focus({ preventScroll: true })); });
+document.addEventListener('visibilitychange', () => { if (!document.hidden) schedulePoll(200); });
+
 await render();
+schedulePoll();

@@ -1,120 +1,134 @@
 # Life Memory setup and handoff
 
-Life Memory turns photos from your signed-in Google Photos browser into a private recall game. This handoff is for Manoj or a developer taking over installation and maintenance. The server is deployed, the relay extension is installed and paired in Chrome on this machine, and the first real photo import was verified on 2026-12-03.
+Life Memory turns photos from your Google Photos library into a private recall game. This handoff is for Manoj or a developer taking over installation and maintenance.
+
+Since version 2.0 the server drives its own dedicated Chrome profile over the Chrome DevTools Protocol (CDP). There is no browser extension, pairing code, or polling. The game asks the server for a photo, and the server opens Google Photos in that profile, picks or reads a photo, and stores it.
 
 ## Current deployment
 
-- Game: https://manoj-maclinux.phoenix-lionfish.ts.net:3210
+- Game: https://manoj-maclinux.phoenix-lionfish.ts.net:3210 (phone or desktop on the Tailnet)
 - Server checkout: `/home/manoj/workspace/life-memory-game`
 - Local listener: `http://127.0.0.1:3210`
 - Service: `life-memory.service`, managed by the `manoj` systemd user instance
-- Installed unit: `/home/manoj/.config/systemd/user/life-memory.service`
-- Owner configuration: `/home/manoj/.config/life-memory/environment`
+- Installed unit: `/home/manoj/.config/systemd/user/life-memory.service` (tracked copy: `deploy/life-memory.service`)
+- Owner configuration: `/home/manoj/.config/life-memory/environment` (`TAILNET_OWNER=…`)
 - Database: `data/memory.sqlite` inside the checkout
-- Extension download: the game's **Connect** screen, or `/extension.zip`
-- Installed extension (unpacked): `/home/manoj/.local/share/life-memory-relay`, loaded in Google Chrome's default profile (extension ID `egahdmbeagkdkjfilgbmdbofagieidgg`, derived from that path)
-- Browser autostart: `~/.config/hypr/autostart.lua` starts Chrome on Google Photos at login, silently on workspace 9
+- Dedicated browser: Google Chrome, profile `~/.local/share/life-memory/chrome-profile`, DevTools on `127.0.0.1:9223`, window class `LifeMemoryChrome`, kept on `LIFEMEMORY`, an invisible Hyprland headless output (virtual monitor)
+- Hyprland config: `~/.config/hypr/monitors.lua` fixes `LIFEMEMORY` at `20000x0` (1280x900) and pins the laptop screen `eDP-1` at `0x0`
 
-Tailscale Serve forwards HTTPS port 3210 to the loopback listener. Devices using the game must be on the Tailnet and have the configured owner's Tailscale identity. The local loopback interface is trusted for administration. This is a single-user deployment, not a multi-user application.
+Tailscale Serve forwards HTTPS port 3210 to the loopback listener. Devices using the game must be on the Tailnet and signed in as the configured owner. The loopback interface is trusted for administration, so `curl http://127.0.0.1:3210/...` works on the server without Tailscale headers. This is a single-user deployment.
 
-The implementation includes pairing, browser requests, photo storage, metadata prompts, editable answers, and review scheduling. Automated tests and browser checks with synthetic data passed during implementation. Extraction from the owner's signed-in Google Photos gallery was verified on 2026-12-03 (see [Live Google Photos notes](#live-google-photos-notes)); Google layout and language changes may require selector adjustments again.
+The first real import from the owner's library was verified on 2026-12-03 (Chrome 158, English Google Photos).
 
-## Finish setup in your browser
+## Use it from your phone
 
-1. Connect the desktop computer to Tailscale and open the game URL. Connect your phone to Tailscale too if you want to play there.
-2. Open **Connect**, download the extension ZIP, and extract it to a permanent folder. Keep that folder after installation; the browser loads the extension from it. On this machine it is `~/.local/share/life-memory-relay`: `unzip -o artifacts/life-memory-relay.zip -d ~/.local/share/`.
-3. In Chrome, Brave, or Edge, open the Extensions page (`chrome://extensions`, `brave://extensions`, or `edge://extensions`). Enable **Developer mode**, click **Load unpacked**, and select the extracted `life-memory-relay` folder containing `manifest.json`.
-4. In the game, click **Create pairing code**. Open the extension from the browser toolbar, enter the full game address including `https://` and `:3210`, enter the code, and click **Pair this browser**. Allow the requested access to the game server. Codes are single-use and expire after 10 minutes; generating a new code replaces the previous one.
-5. Open Google Photos in the same browser profile and sign in. Use English Google Photos labels for the current extractor. Open an individual still photo and wait for it to load.
-6. If multiple Google Photos tabs are open, select the intended tab in the extension popup. Click **Import open photo**.
-7. Open **Your memories** in the game. Confirm the image is correct. Use **Add details** to check or correct its date and place and add people, food, or a story.
-8. Start a session, recall a detail, reveal the saved answer, and rate your recall. Save corrections explicitly before advancing.
+1. Install Tailscale on the phone and sign in with the owner account.
+2. Open https://manoj-maclinux.phoenix-lionfish.ts.net:3210 in Safari (include `:3210`).
+3. Optionally use Share → **Add to Home Screen** so it opens like an app.
 
-The extension works in desktop Chromium browsers, not mobile Safari or mobile Chrome. A phone can play from the server's saved collection without the desktop browser. Importing new photos requires the paired desktop browser to be open and awake with a Google Photos tab available.
+Playing, browsing, and adding details work from anywhere on the Tailnet. Getting a new photo needs the computer on, logged in to its desktop, and the dedicated profile signed in to Google.
 
-## Verify the first real import
+## One-time browser sign-in
 
-Complete these checks before relying on unattended photo requests:
+The dedicated profile starts signed out. Sign in once and the session is kept in the profile:
 
-- Import an open photo and confirm the correct image appears in the collection.
-- Compare its extracted date and location to Google Photos. Missing details should be blank, not invented.
-- Save a personal detail, reload the game, and confirm it remains available in the questions.
-- Import the same photo again. It should update the existing memory and preserve your saved answers.
-- From a Google Photos library or album with thumbnails visible, request **Pick a photo from browser** in the game. Allow up to 30 seconds for the extension to poll, or use **Check for requests now** in its popup.
-- Complete a review and confirm the game's review count increases.
+1. Sit at the computer. In the game, open **Settings → Show on computer**, or run `curl -s -H 'Content-Type: application/json' -H 'X-Memory-Client: 1' -d '{}' http://127.0.0.1:3210/api/browser/show`. The **Life Memory** Chrome window moves onto your current screen.
+2. Sign in to Google there and open Google Photos. Use English Google Photos labels for the current extractor.
+3. Tap **Hide** (or `POST /api/browser/hide`) to send the window back to the virtual monitor. The next photo request also does this.
+4. Settings now shows the browser as signed in. Request a photo from the game to confirm.
 
-Random selection covers loaded, visible photo links only. Browse to an older date or another album to change the pool. The relay may navigate the selected tab and briefly open its Info panel. It does not scan the whole library, automatically identify people, or recognize dishes. Unknown facts are personal prompts you fill in yourself.
+Nobody else should type the password: the sign-in is yours to do in that window.
 
-## Keeping the browser available
+## How it works
 
-Requests from the game only work while Chrome is running with the paired extension. The server cannot start the browser itself, and deliberately does not try: it runs as a background service and would open windows unexpectedly, fail while the session is logged out or locked, and tie the server to this desktop. Two things cover a closed browser instead:
+1. The game posts `{kind: 'random' | 'current'}` to `/api/jobs`. Only one request runs at a time.
+2. `server.js` runs it immediately through `lib/browser.js`:
+   - It makes sure the `LIFEMEMORY` headless output exists (`hyprctl output create headless LIFEMEMORY`; it disappears on reboot). Its position comes from `monitors.lua`.
+   - If Chrome is not reachable on the DevTools port, it launches it with `hyprctl eval 'hl.exec_cmd(…, { workspace = "<the virtual monitor's active workspace> silent" })'`. The command runs through `uwsm-app`, so Chrome lives in its own systemd scope outside the service and survives service restarts. The service finds the Hyprland session by scanning `/run/user/$UID/hypr/*/.socket.sock`.
+   - It keeps the window on the workspace the virtual monitor is showing, and every Hyprland change is wrapped so focus is returned to the monitor that had it before.
+   - It reuses a Google Photos tab or opens one (`PUT /json/new`). Google's sign-in or "about" page means the profile is signed out, and the request fails with a "Sign in" message.
+   - It evaluates `lib/capture.js` in the tab (`Runtime.evaluate`). In `random` mode it returns to the library grid if needed and clicks a random loaded, visible thumbnail. It then reads the visible details, downloads the image with the tab's own session, resizes it to a JPEG of at most 1600 px, and returns `{source, metadata, image}`.
+3. The server validates and stores the photo in SQLite. If the same photo is imported again, it updates the stored photo and keeps your saved notes and reviews.
 
-- **Chrome starts at login.** `~/.config/hypr/autostart.lua` runs `google-chrome-stable https://photos.google.com/` through `uwsm-app` on workspace 9 without focusing it. The Google session is kept in the Chrome profile, so it starts signed in. The block is tracked in `deploy/hypr-autostart.lua`; append it to that file on a replacement machine. Remove it to stop the autostart; validate any edit with `hyprctl reload` and `hyprctl configerrors`.
-- **The relay opens Google Photos when needed.** If a request arrives and no Google Photos tab is open, the extension opens one in the background (or a new unfocused window if Chrome has none), waits for it to load, and uses it. A **Pick a photo** request then picks from the library's first visible thumbnails. An **Import open photo** request still needs you to have a photo open, and fails with a clear message otherwise. If the tab ends up on a Google sign-in page, the request fails with “Sign in to Google Photos”.
+Files:
 
-If Chrome was quit while you are logged in, requests fail until it is reopened; the game itself keeps working for play. The computer must also be on and awake.
+- `server.js`: HTTP endpoints, owner checks, request runner, SQLite storage, static files.
+- `lib/browser.js`: launching, stopping, and inspecting the dedicated Chrome; the minimal CDP client (Node's built-in `WebSocket`).
+- `lib/capture.js`: Google Photos DOM selectors, metadata extraction, in-tab download and resize. It is serialized into the page, so it must stay self-contained.
+- `lib/questions.js`: question templates and review intervals.
+- `public/`: the phone-first web app.
+- `test/`: API tests (with a fake browser), capture fixtures, question/review checks.
+
+API used by the app (all JSON; non-GET requests need `X-Memory-Client: 1`):
+
+| Endpoint | Purpose |
+|---|---|
+| `GET /api/state` | Photos, recent requests, review count, and `browser` status `{running, signedIn, url, error}` |
+| `POST /api/jobs` | Request a photo: `{kind: 'random'}` or `{kind: 'current'}` (the photo open in the browser) |
+| `GET /api/browser` | Browser status |
+| `POST /api/browser/start` · `/stop` · `/restart` | Control the dedicated Chrome |
+| `GET/POST/DELETE /api/photos/:id…` | Questions, image, notes, reviews, removal |
+
+`signedIn` is `true` when a Google Photos tab is open, `false` when the profile sits on Google's sign-in or about page, and `null` when unknown (for example, browser stopped). Right after a start it can briefly read `true` before Google redirects a signed-out profile.
+
+## Security and privacy
+
+- The DevTools port listens on `127.0.0.1` only. Any program running as the `manoj` user can control this Chrome profile through it, including its Google session. This was accepted for a single-user machine. Your main Chrome profile is untouched: Chrome refuses remote debugging for the default profile.
+- Google credentials and cookies stay in the dedicated profile. The server receives only the resized image and the visible details, including raw Info text, which may contain interface labels.
+- The server does not ask the browser to run anything except the fixed capture function, and never fetches a client-supplied URL.
+- No AI service is involved. Unknown facts become prompts for you to fill in.
+
+## Why a virtual monitor
+
+Chrome stops drawing a page whose window is not on screen. On a hidden Hyprland workspace the page reports `document.visibilityState === 'hidden'`. Google Photos' clicks then never navigate, and the full-size image never loads, even when the URL is opened directly. Flags such as `--disable-backgrounding-occluded-windows` do not help, because the compositor sends no frames. The window must be on a workspace that some monitor is actively showing.
+
+A Hyprland headless output is such a monitor, and nobody sees it. Placement matters:
+
+- **Position.** With `position = "auto"` the laptop screen gets placed right next to the new output, and the cursor and focus can wander onto it. Hence the fixed `20000x0` position and the pinned `eDP-1` in `monitors.lua`. If you add external monitors, give them explicit positions too, away from `20000x0`.
+- **Active workspace.** Only the output's active workspace is drawn. The server places the window there rather than on a named workspace.
+- **Alternatives rejected.** Plain headless Chrome (`--headless`) would avoid all of this, but Google treats headless browsers as automation. Disguising it was not acceptable. Popping the window onto the real screen during each capture would be visible, and would fail while the screen is locked.
+
+Not yet verified: capture while the screen is locked or the laptop display is off. The virtual monitor should keep drawing, but check before relying on it.
 
 ## Live Google Photos notes
 
-Findings from the first live import (Chrome 158, English UI, December 2026). Update this section when Google changes its viewer.
+Findings from live runs (Chrome 158, English UI, December 2026). Update this section when Google changes its viewer.
 
-- **Image host.** The full-size photo in the viewer is served from `photos.fife.usercontent.google.com/pw/…`, not only `*.googleusercontent.com`. Both hosts are accepted.
-- **Session-bound image URLs.** Those URLs return 403 without the Google session cookies. The capture function therefore downloads the image inside the Google Photos tab (`fetch` with `credentials: 'include'`) and returns the bytes as a data URL. The extension's service worker never fetches Google URLs, never sees cookies, and no longer needs a `*.googleusercontent.com` host permission.
-- **Hidden preloaded photos.** The viewer keeps the previous and next photos as same-sized `<img>` elements inside `aria-hidden` or `visibility: hidden` slides. Capture ignores images inside `[aria-hidden="true"]`.
-- **Date.** The Info panel shows only “15 Oct” (no year) for photos from the current year. The shown `<img>` has an `aria-label` like “Photo – Landscape – 15 Oct 2026, 15:10:23”, which is used first; panel text is the fallback.
-- **Info panel.** It has no landmark role. Its fields carry labels such as `Date taken: …`, `Filename: …`, a `textarea[aria-label="Description"]` and a `[aria-label="Edit location"]` element whose text is the place (“Add a location” when empty). Capture climbs from one of these to the panel-sized container to read the raw details.
-- **Probing a change.** With the Photos tab open, inspect the page in DevTools (or with a browser automation tool) for the visible large `<img>`, its `aria-label`, and the labelled Info fields above, then update `extension/capture.js` and the fixture in `test/capture.test.js`.
-
-## How the pieces fit together
-
-The game queues a `current` or `random` capture request. The paired extension polls for work, opens a Google Photos tab if none is open, executes the capture function in that tab (which also downloads the displayed image using the tab's session), resizes it to a JPEG up to 1600 pixels, and uploads it with visible metadata. The server stores the result in SQLite and uses fixed question templates with the available details and your corrections. No AI service is involved.
-
-- `server.js`: HTTP endpoints, owner checks, pairing, request queue, SQLite storage, static files.
-- `extension/background.js`: browser polling, opening a Photos tab on demand, capture orchestration, resizing, upload.
-- `extension/capture.js`: Google Photos DOM selectors, visible metadata extraction, and the in-tab image download.
-- `extension/popup.*`: pairing, tab selection, manual capture, pause control.
-- `lib/questions.js`: question templates and review intervals.
-- `public/`: responsive game, collection, editor, and connection screen.
-- `scripts/package-extension.py`: packages extension source into the downloadable ZIP.
-- `test/`: API integration tests, capture fixtures, and question/review checks.
-
-Google credentials and cookies stay in the browser; the image is downloaded by the Google Photos tab itself and only its bytes reach the extension and server. The server receives photo bytes and visible details, including raw Info text that may contain interface labels. It stores hashes of relay tokens; the extension stores its token locally. Disconnecting a browser in **Connect** revokes that token. Pausing the extension stops polling for requests; its manual import buttons still work.
+- **Image host.** The full-size photo is served from `photos.fife.usercontent.google.com/pw/…` (older: `*.googleusercontent.com`). Both are accepted.
+- **Session-bound image URLs.** They return 403 without the Google session cookies, so the image is downloaded inside the Photos tab (`fetch` with `credentials: 'include'`).
+- **Hidden preloaded photos.** The viewer keeps neighbouring photos as same-sized `<img>` elements in `aria-hidden` or `visibility: hidden` slides. Capture ignores anything inside `[aria-hidden="true"]`.
+- **Date.** The Info panel shows only "15 Oct" (no year) for current-year photos. The shown `<img>` has an `aria-label` like "Photo – Landscape – 15 Oct 2026, 15:10:23", which is used first.
+- **Info panel.** It has no landmark role. Its fields have labels such as `Date taken: …`, `Filename: …`, a `textarea[aria-label="Description"]`, and an `[aria-label="Edit location"]` element whose text is the place ("Add a location" when empty).
+- **Back to the library.** The back arrow is `a[aria-label="Back to photos and videos"]`, not a "Back" button.
+- **Grid timing.** Library thumbnails (`a[href*="/photo/"]`) render a moment after leaving the viewer; capture waits up to about 6 seconds.
+- **Errors.** `captureGooglePhoto` returns `{error}` instead of throwing, so the game shows the real reason.
+- **Videos.** Library thumbnails are labelled "Photo – …" or "Video – …". Random selection skips videos, which only give a poster frame.
+- **Info panel timing.** On a freshly opened photo the panel takes a second or more to render; capture waits for its labelled fields (up to about 4 seconds) before reading.
+- **Cold start.** Right after launch the tab may still be redirecting; capture waits for `document.readyState === 'complete'` on `photos.google.com` and gives the grid 2.5 seconds.
+- **Probing a change.** With the browser running you can inspect the live page through `http://127.0.0.1:9223` (for example `curl -s http://127.0.0.1:9223/json/list`, or a CDP client calling `Runtime.evaluate`). Then update `lib/capture.js` and its fixture in `test/capture.test.js`.
 
 ## Run from a checkout
 
-Requirements are Node.js 22.13 or later with `node:sqlite`, npm, and Python 3. There are no npm dependencies to install.
-
-From the repository root:
+Requirements: Node.js 22.13 or later (with `node:sqlite` and global `WebSocket`), Google Chrome, and Hyprland for the browser window. There are no npm dependencies.
 
 ```sh
-node --version
-node -e "require('node:sqlite'); console.log('SQLite available')"
-python3 --version
-npm run package:extension
 npm test
-npm start
+npm start          # http://127.0.0.1:3210
 ```
 
-Open `http://127.0.0.1:3210`. Do not start a second process on port 3210 while the deployed service is running. Packaging is required on a fresh checkout because `artifacts/` is ignored by Git. The app creates `data/` and the SQLite schema on startup; there is no separate database setup command.
+Do not start a second server on port 3210 while the service runs. For a scratch instance with throwaway data, use `DATA_DIR=/some/tmp/dir PORT=3299 node server.js`. That instance still drives the same Chrome profile on port 9223; set `BROWSER_DEBUG_PORT` and `BROWSER_PROFILE` to use a separate one.
+
+Environment variables: `PORT` (3210), `PUBLIC_URL`, `TAILNET_OWNER`, `DATA_DIR` (`data/`), `BROWSER_DEBUG_PORT` (9223), `BROWSER_PROFILE` (`~/.local/share/life-memory/chrome-profile`), `BROWSER_OUTPUT` (`LIFEMEMORY`), `CHROME_BIN` (`google-chrome-stable`).
 
 ## Recreate the Linux service and Tailnet endpoint
 
-The tracked unit in `deploy/life-memory.service` is configured for the current machine. On a replacement machine, edit its `WorkingDirectory`, absolute `ExecStart` Node/script paths, `EnvironmentFile`, and `PUBLIC_URL` before copying it. Check the Node path with `command -v node`.
-
-Create the owner configuration with your Tailscale login email, using the path referenced by the unit:
+On a replacement machine, edit `deploy/life-memory.service`: `WorkingDirectory`, the absolute `ExecStart` Node and script paths, `EnvironmentFile`, and `PUBLIC_URL`. Check the Node path with `command -v node`. Then create the owner configuration:
 
 ```sh
 mkdir -p ~/.config/life-memory ~/.config/systemd/user
 chmod 700 ~/.config/life-memory
 printf '%s\n' 'TAILNET_OWNER=your-tailscale-login@example.com' > ~/.config/life-memory/environment
 chmod 600 ~/.config/life-memory/environment
-```
-
-Replace the example email before starting. `TAILNET_OWNER` must be set for the private Tailnet deployment. `PUBLIC_URL` must exactly match the HTTPS address used in the browser, including its port. Keep local `PORT=3210` unless you also update the loopback host allowlist in `server.js` and the proxy target. The extension accepts HTTPS `*.ts.net` addresses and HTTP localhost addresses; arbitrary domains are not currently supported.
-
-With the unit adapted and the ZIP built:
-
-```sh
 cp deploy/life-memory.service ~/.config/systemd/user/life-memory.service
 systemctl --user daemon-reload
 systemctl --user enable --now life-memory
@@ -123,63 +137,63 @@ tailscale serve status
 tailscale serve --bg --https=3210 http://127.0.0.1:3210
 ```
 
-Check that Tailnet port 3210 is unused before configuring it. Keep other Serve routes intact. Tailscale must already be installed, signed in, and able to serve HTTPS; follow any setup link printed by its CLI. Use Serve for this private endpoint, not Funnel.
+Check that Tailnet port 3210 is unused, and keep other Serve routes intact. Use Serve, not Funnel. For startup without an interactive login, check `loginctl show-user "$USER" -p Linger`; it is enabled on the current machine. The game itself starts without a desktop, but the browser needs a logged-in Hyprland session. Then do the one-time browser sign-in.
 
-For startup without an interactive login, check `loginctl show-user "$USER" -p Linger`. Lingering is enabled on the current machine. A replacement machine may need an administrator to enable it with `loginctl enable-linger USERNAME`.
+Add the virtual monitor to `~/.config/hypr/monitors.lua`, adjusting `eDP-1` to the machine's real outputs, then run `hyprctl reload` and `hyprctl configerrors`:
 
-Verify `/health` both locally and through the new Tailnet HTTPS URL; both should return `{"ok":true}`. Update the default game URL in `extension/popup.js` if distributing the extension for a new machine, rebuild the ZIP, and pair browsers with the new address.
+```lua
+hl.monitor({ output = "eDP-1", mode = "preferred", position = "0x0", scale = omarchy_monitor_scale })
+hl.monitor({ output = "LIFEMEMORY", mode = "1280x900@30", position = "20000x0", scale = 1 })
+```
+
+The unit uses `KillMode=process`, so restarting the service leaves the browser running.
 
 ## Updates and operations
-
-Check service health and recent logs:
 
 ```sh
 systemctl --user status life-memory --no-pager
 journalctl --user -u life-memory -n 50 --no-pager
 tailscale serve status
+curl -s http://127.0.0.1:3210/api/browser            # browser status
+curl -s http://127.0.0.1:9223/json/list               # tabs in the dedicated Chrome
 ```
 
-After updating source, run `npm test` and `npm run package:extension`, then `systemctl --user restart life-memory`. Run `systemctl --user daemon-reload` first if the installed unit changed. The browser extension does not update itself: replace its extracted files with the new ZIP contents, preserving the same folder, then click **Reload** on its Extensions page. Pair again if its stored connection was lost or revoked. Reloading from the same folder keeps the extension ID, the pairing, and the stored token. On this machine:
+After updating source, run `npm test`, then `systemctl --user restart life-memory`. Run `systemctl --user daemon-reload` first if the installed unit changed. Refresh the app on the phone after frontend changes. Browser-side changes (`lib/capture.js`) take effect on the next request; there is nothing to reload in Chrome.
+
+To reset a stuck browser: **Settings → Restart browser**, or `POST /api/browser/restart`. Stopping closes the window through CDP (`Browser.close`); the next photo request starts it again.
+
+To stop hosting only this app:
 
 ```sh
-npm test && npm run package:extension
-unzip -o -q artifacts/life-memory-relay.zip -d ~/.local/share/
-diff -r extension ~/.local/share/life-memory-relay && echo "installed copy matches source"
-# then click Reload on the relay's card in chrome://extensions and check its version
-```
-
-The reload click is manual on purpose. Automating it would need the Chrome DevTools Protocol, which Chrome (136+) refuses on the default profile, and reloading extensions through it additionally needs `--enable-unsafe-extension-debugging --remote-debugging-pipe`. Both would mean a separate, signed-out profile and weaker browser security. Bump `version` in `extension/manifest.json` with each change so the Extensions page shows which build is loaded. Refresh the game after frontend changes.
-
-Stop only this application with:
-
-```sh
+curl -s -H 'Content-Type: application/json' -H 'X-Memory-Client: 1' -d '{}' http://127.0.0.1:3210/api/browser/stop
 systemctl --user disable --now life-memory
 tailscale serve --https=3210 off
 ```
 
-This leaves source files and stored memories intact.
+This leaves source files, stored memories, and the browser profile intact. Delete `~/.local/share/life-memory/chrome-profile` to remove the Google session.
 
 ## Backups and restoration
 
-Back up the entire `data/` directory while the service is stopped so the SQLite database and any WAL files stay consistent. Store backups outside the checkout, for example under a private `~/life-memory-backups/` directory. Also retain the installed service and owner configuration needed to rebuild the deployment. Git is a source-code backup only; `data/`, `.env`, and `artifacts/` are ignored.
+Back up the entire `data/` directory while the service is stopped, so the SQLite database and WAL files stay consistent. Keep backups outside the checkout, for example under a private `~/life-memory-backups/`. Also keep the installed unit and owner configuration. Git backs up source only: `data/` and `.env` are ignored. The browser profile does not need a backup: signing in again recreates it.
 
-For restoration, stop the service, preserve the current data directory separately, and restore the backup as the checkout's `data/` directory with ownership belonging to the service user. Then start the service and verify the collection and review history. Restored device token hashes may allow previously paired browsers to reconnect; revoke any devices you no longer want in **Connect**.
+To restore, stop the service, set the current `data/` aside, put the backup in its place owned by the service user, start the service, and check the collection and review history.
 
 Deleting a memory removes its game record and review history, not its Google Photos original. Deletion is not secure erasure of SQLite pages or older backups.
 
+## Migrating from the 1.x extension
+
+Version 2.0 removes the extension and drops the `devices` and `pairing` tables on startup. Remove the old **Life Memory · Google Photos relay** extension from your main Chrome (`chrome://extensions` → Remove) and delete `~/.local/share/life-memory-relay`. The earlier Hyprland autostart for the main Chrome was also removed; the server now starts its own browser when it needs it.
+
 ## Troubleshooting
 
-- **The game URL cannot be reached:** check Tailscale on both devices, service health, and the Serve mapping. Verify loopback `/health` first. If the Tailnet hostname fails but the node is reachable, fix MagicDNS on the client; keep the configured HTTPS hostname for the app.
-- **403 or “private to its Tailnet owner”:** ensure the client device belongs to the configured Tailscale login and that `TAILNET_OWNER` matches it. Reach the app through Tailscale Serve; the owner check depends on its identity headers.
-- **“Unexpected host” or “Origin not allowed”:** check the full `PUBLIC_URL`, port, and loopback host allowlist. Restart after changing service environment values.
-- **The extension ZIP returns 404:** run `npm run package:extension` from the repository root.
-- **Pairing fails:** generate a fresh code, allow the extension access to the exact game host, and confirm the game opens from that desktop. After repeated failed attempts, wait one minute before retrying.
-- **A request stays pending:** keep the desktop awake, Chrome running, and polling unpaused. A Photos tab is opened automatically if missing. Use **Check for requests now**. Requests expire after about three minutes; the game reports the failure when it refreshes. Retry once the browser is ready.
-- **No photo thumbnails found:** open a library or album with visible photos. If its layout is unsupported, open an individual photo and use **Import open photo**.
-- **Capture or metadata extraction fails:** wait for the photo to load, check the selected tab and English labels, and retry. Inspect the extension's service-worker errors from its Extensions page. Adjust `extension/capture.js` if Google's layout changed, using [Live Google Photos notes](#live-google-photos-notes); fixture tests alone cannot prove live compatibility.
-- **“Could not download this photo”:** the image URL was refused, usually because the tab's Google session expired. Reload the Photos tab, sign in if asked, and retry.
-- **“Sign in to Google Photos”:** an automatically opened tab landed on Google's sign-in page. Sign in in that Chrome profile.
-- **Dates or places are wrong or missing:** inspect **Add details → Original details from the browser** and save corrections. Names and dishes require your input. Do not treat extracted text as verified ground truth.
-- **Changes do not appear:** rebuild the extension ZIP, reload the installed extension, refresh the game, and restart the server if backend code changed.
+- **The game URL cannot be reached:** check Tailscale on both devices, service health, and the Serve mapping. Check loopback `/health` first. If the Tailnet hostname fails but the node is reachable, fix MagicDNS on the client.
+- **403 or "private to its Tailnet owner":** the client must be signed in to Tailscale as `TAILNET_OWNER`, and must reach the app through Tailscale Serve.
+- **"Unexpected host" or "Origin not allowed":** check the full `PUBLIC_URL` and port. Restart after changing service environment values.
+- **"Sign in to Google Photos…":** do the one-time browser sign-in (**Settings → Show on computer**).
+- **"No desktop session is running":** log in to the computer's desktop; the browser cannot open without Hyprland.
+- **"The Life Memory browser did not start":** check `command -v google-chrome-stable`, and that the profile is not already open in another Chrome process (`pgrep -af life-memory/chrome-profile`).
+- **No photo thumbnails found:** the library tab is on a page without photos. Browse to the library or an album in the Life Memory window, or restart the browser.
+- **Capture or metadata extraction fails:** Google may have changed its page. See [Live Google Photos notes](#live-google-photos-notes) and update `lib/capture.js`; fixture tests alone cannot prove live compatibility.
+- **Dates or places are wrong or missing:** check the memory's original details and save corrections. Names and dishes need your input.
 
-When requesting help, include the failed action, exact error, browser version, and whether the request came from the popup or the game. Avoid sharing a raw database, photo, or credential when an error message will suffice.
+When asking for help, include the failed action, the exact error, and `curl -s http://127.0.0.1:3210/api/browser`. Avoid sharing a raw database, photo, or credential when an error message will do.
