@@ -4,10 +4,10 @@ After=network-online.target
 
 [Service]
 Type=simple
-WorkingDirectory=/home/manoj/.t3/projects/life-memory-game
-ExecStart=/usr/bin/node /home/manoj/.t3/projects/life-memory-game/server.js
+WorkingDirectory=/home/manoj/workspace/life-memory-game
+ExecStart=/usr/bin/node /home/manoj/workspace/life-memory-game/server.js
 Environment=PORT=3210
-Environment=PUBLIC_URL=https://manoj-linux.phoenix-lionfish.ts.net:3210
+Environment=PUBLIC_URL=https://manoj-maclinux.phoenix-lionfish.ts.net:3210
 EnvironmentFile=/home/manoj/.config/life-memory/environment
 Restart=on-failure
 RestartSec=5

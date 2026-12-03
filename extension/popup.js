@@ -1,7 +1,7 @@
 const $=id=>document.getElementById(id);
 const config=await chrome.storage.local.get(['server','token','lastStatus','paused','photoTab']);
 // The release packager supplies a default for this deployment.
-$('server').value=config.server||'https://manoj-linux.phoenix-lionfish.ts.net:3210';
+$('server').value=config.server||'https://manoj-maclinux.phoenix-lionfish.ts.net:3210';
 $('status').textContent=config.lastStatus||'Connect to your private game.';
 $('pair').hidden=!!config.token;$('connected').hidden=!config.token;
 $('paused').checked=!!config.paused;
