@@ -5,7 +5,7 @@ import {mkdtempSync,rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import path from 'node:path';
 import {createApp} from '../server.js';
-import {questions,nextReview} from '../lib/questions.js';
+import {questions,nextReview,buildRound,facts} from '../lib/questions.js';
 const png='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/p9sAAAAASUVORK5CYII=';
 test('browser-driven request, import, recall, persistence and authorization',async t=>{
   const directory=mkdtempSync(path.join(tmpdir(),'memory-test-'));
@@ -68,7 +68,7 @@ test('browser-driven request, import, recall, persistence and authorization',asy
   assert.match(failed.error,/Sign in/);
   assert.equal((await req('/api/state')).data.photos.length,1);
   const quiz=(await req(`/api/photos/${id}`)).data;
-  assert.equal(quiz.questions[0].answer,'Nov 1, 2020');
+  assert.equal(quiz.questions[0].answer,'Nov 1, 2020');assert.equal(quiz.ask,'date');assert.deepEqual(quiz.round.options.length,4);assert.ok(quiz.facts.some(f=>f.label==='Where'&&f.value==='Chennai'));
   assert.equal(quiz.questions.find(q=>q.key==='people').answer,'');
   assert.equal((await req(`/api/photos/${id}/notes`,{method:'POST',body:{people:'Family',dish:'Dosa'}})).status,200);
   // Reimport must preserve personal corrections and history.
@@ -91,6 +91,19 @@ test('unknown facts stay unverified; saved corrections take precedence',()=>{
   const quiz=questions({date:'2020',people:'',location:'Chennai'},{date:'2019',location:''});
   assert.equal(quiz[0].answer,'2019');assert.equal(quiz[0].source,'Your saved memory');
   assert.equal(quiz[1].answer,'');assert.equal(quiz[2].answer,'');
+  // One multiple-choice question per round, most memorable known detail first, rotating; options are plausible.
+  const rich=questions({date:'25 Dec 2017',location:'Kandy',event:'Srilanka trip',people:''});
+  const pool={location:['Chennai','Madurai','Kandy'],event:['Wedding','Trek'],people:['Asha']};
+  const opts={rand:()=>0.3,now:new Date('2026-12-03')};
+  const r0=buildRound(rich,0,pool,opts);assert.equal(r0.key,'event');assert.equal(r0.options.length,3);assert.ok(r0.options.includes('Srilanka trip'));
+  const r1=buildRound(rich,1,pool,opts);assert.equal(r1.key,'location');assert.ok(!r1.options.slice().sort().join().includes('Kandy,Kandy'));assert.equal(new Set(r1.options).size,r1.options.length);
+  const r2=buildRound(rich,2,pool,opts);assert.equal(r2.key,'date');assert.equal(r2.correct,'2017');assert.equal(r2.options.length,4);assert.ok(r2.options.every(y=>Number(y)<=2026));
+  assert.equal(buildRound(rich,3,pool,opts).key,'event');
+  assert.equal(buildRound(questions({}),0,pool,opts).options,null); // nothing known: open recall
+  const lanka=buildRound(questions({event:'Sri Lanka - Dec, 17'}),0,{event:['Srilanka - Others','Wedding','Trek','Wedding Photos']},opts);
+  assert.ok(!lanka.options.includes('Srilanka - Others'));assert.ok(!(lanka.options.includes('Wedding')&&lanka.options.includes('Wedding Photos')));
+  assert.equal(buildRound(questions({location:'Kandy'}),0,{location:['Kandy','Goa']},opts).key,'description'); // too few distinct options
+  assert.deepEqual(facts({date:'25 Dec 2017',time:'Mon, 12:38',event:'Srilanka',camera:'OnePlus'},{people:'Family'}).map(f=>f.label+'='+f.value),['When=25 Dec 2017 · Mon, 12:38','Occasion=Srilanka','Who=Family','Camera=OnePlus']);
   assert.equal(nextReview('again',10,0).due,600000);
   assert.equal(nextReview('hard',10,0).interval,1);
   assert.equal(nextReview('easy',10,0).interval,20);

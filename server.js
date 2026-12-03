@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { mkdirSync, readFileSync, existsSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
-import { normalizeMetadata, questions, nextReview } from './lib/questions.js';
+import { normalizeMetadata, questions, buildRound, facts, nextReview } from './lib/questions.js';
 import { createBrowser } from './lib/browser.js';
 
 const root = path.dirname(fileURLToPath(import.meta.url));
@@ -50,12 +50,20 @@ export function createApp({ dataDir = process.env.DATA_DIR || path.join(root, 'd
     return { id, duplicate: !!existing };
   }
   // The server performs photo requests itself through the dedicated browser, one at a time.
-  async function runJob(id, kind) {
+  async function runJob(id, kind, photoId) {
     db.prepare("UPDATE jobs SET state='running',claimed=? WHERE id=?").run(Date.now(), id);
     try {
       // Skip photos already in the game when picking at random.
-      const exclude = db.prepare('SELECT source FROM photos').all().map(p => p.source.split('/photo/')[1]);
-      const photo = await browser.capture(kind, { exclude });
+      let photo;
+      if (kind === 'refresh') {
+        // Re-read a stored memory's details from Google Photos; saved notes are kept by importPhoto.
+        const stored = db.prepare('SELECT source FROM photos WHERE id=?').get(photoId);
+        if (!stored) throw new Error('That memory no longer exists');
+        photo = await browser.capture('current', { url: stored.source });
+      } else {
+        const exclude = db.prepare('SELECT source FROM photos').all().map(p => p.source.split('/photo/')[1]);
+        photo = await browser.capture(kind, { exclude });
+      }
       const result = importPhoto(photo);
       db.prepare("UPDATE jobs SET state='done',result=?,error='' WHERE id=?").run(JSON.stringify(result), id);
     } catch (error) {
@@ -88,10 +96,11 @@ export function createApp({ dataDir = process.env.DATA_DIR || path.join(root, 'd
       if (browserMatch && req.method === 'POST' && browserMatch[1]) { await body(req); return json(res,200,await browser[browserMatch[1]]()); }
       if (req.method === 'POST' && pathname === '/api/jobs') {
         const data=await body(req);
-        if (!['current','random'].includes(data.kind)) fail(400,'Unknown photo request');
+        if (!['current','random','refresh'].includes(data.kind)) fail(400,'Unknown photo request');
+        if (data.kind==='refresh' && !db.prepare('SELECT id FROM photos WHERE id=?').get(clean(data.id,100))) fail(404,'Photo not found');
         if (db.prepare("SELECT id FROM jobs WHERE state IN ('pending','running') AND created>?").get(Date.now()-180000)) fail(409,'A photo is already on its way');
         const id=randomUUID(); db.prepare("INSERT INTO jobs (id,kind,state,created) VALUES (?,?,'pending',?)").run(id,data.kind,Date.now());
-        runJob(id,data.kind);
+        runJob(id,data.kind,clean(data.id,100));
         return json(res,202,{id});
       }
       const photoMatch=pathname.match(/^\/api\/photos\/([\w-]+)(?:\/(image|notes|review))?$/);
@@ -99,10 +108,21 @@ export function createApp({ dataDir = process.env.DATA_DIR || path.join(root, 'd
         const p=db.prepare('SELECT * FROM photos WHERE id=?').get(photoMatch[1]);
         if (!p) fail(404,'Photo not found');
         if (req.method==='GET' && photoMatch[2]==='image') { res.writeHead(200,{'Content-Type':p.mime}); res.end(p.image); return; }
-        if (req.method==='GET' && !photoMatch[2]) return json(res,200,{...p,image:undefined,metadata:JSON.parse(p.metadata),notes:JSON.parse(p.notes),questions:questions(JSON.parse(p.metadata),JSON.parse(p.notes))});
+        if (req.method==='GET' && !photoMatch[2]) {
+          const metadata=JSON.parse(p.metadata), notes=JSON.parse(p.notes), list=questions(metadata,notes);
+          const round=db.prepare('SELECT COUNT(*) AS n FROM reviews WHERE photo=?').get(p.id).n;
+          // Wrong options come from the user's other photos (their saved notes win over Google's details).
+          const pool={};
+          for (const o of db.prepare('SELECT metadata,notes FROM photos WHERE id<>?').all(p.id)) {
+            const m=JSON.parse(o.metadata), n=JSON.parse(o.notes);
+            for (const key of ['location','event','people','dish']) { const v=n[key] ?? m[key]; if (v) (pool[key] ||= []).push(v); }
+          }
+          const ask=buildRound(list,round,pool);
+          return json(res,200,{...p,image:undefined,metadata,notes,questions:list,ask:ask.key,round:ask,facts:facts(metadata,notes)});
+        }
         if (req.method==='POST' && photoMatch[2]==='notes') {
           const data=await body(req); const notes={};
-          for (const key of ['date','location','people','dish','description']) if (typeof data[key]==='string') notes[key]=clean(data[key]);
+          for (const key of ['date','location','event','people','dish','description']) if (typeof data[key]==='string') notes[key]=clean(data[key]);
           db.prepare('UPDATE photos SET notes=? WHERE id=?').run(JSON.stringify({...JSON.parse(p.notes),...notes}),p.id);
           return json(res,200,{ok:true});
         }

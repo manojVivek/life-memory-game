@@ -402,3 +402,24 @@ dialog#sheet[open] { animation: rise .22s ease-out; }
   *, *::before, *::after { animation-duration: .001ms !important; animation-iteration-count: 1 !important; transition-duration: .001ms !important; scroll-behavior: auto !important; }
   .spinner { animation: none; border-top-color: var(--accent-soft); border-right-color: var(--accent); }
 }
+
+/* Reveal: everything known about the photo */
+.facts { display: grid; gap: 10px; margin: 16px 0 4px; padding: 14px 16px; border-radius: 16px; background: color-mix(in srgb, currentColor 6%, transparent); }
+.facts div { display: grid; grid-template-columns: 5.5em 1fr; gap: 12px; align-items: baseline; }
+.facts dt { font-size: .8rem; letter-spacing: .06em; text-transform: uppercase; opacity: .65; }
+.facts dd { margin: 0; overflow-wrap: anywhere; }
+
+/* Multiple-choice rounds */
+.options { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin: 16px 0 8px; }
+.option { min-height: 56px; padding: 12px 14px; border-radius: 16px; border: 1.5px solid color-mix(in srgb, currentColor 18%, transparent); background: color-mix(in srgb, currentColor 5%, transparent); color: inherit; font: inherit; font-weight: 600; text-align: center; line-height: 1.25; cursor: pointer; overflow-wrap: anywhere; transition: transform .12s ease, background .2s ease, border-color .2s ease, opacity .2s ease; }
+.option:active:not(:disabled) { transform: scale(.97); }
+.option:focus-visible { outline: 3px solid var(--accent, #d4ec8e); outline-offset: 2px; }
+.option.is-correct { border-color: #9ed36a; background: color-mix(in srgb, #9ed36a 22%, transparent); }
+.option.is-wrong { border-color: #e08a6e; background: color-mix(in srgb, #e08a6e 18%, transparent); }
+.option.is-dim { opacity: .45; }
+.option:disabled { cursor: default; }
+.not-sure { margin-top: 2px; }
+.verdict { font-size: 1.35rem; font-weight: 600; margin: 14px 0 4px; }
+.verdict-right { color: #9ed36a; }
+@media (prefers-reduced-motion: reduce) { .option { transition: none; } }
+@media (max-width: 340px) { .options { grid-template-columns: 1fr; } }

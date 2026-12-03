@@ -11,7 +11,7 @@ const icon = {
   spark: '<svg viewBox="0 0 24 24" aria-hidden="true"><g fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M12 3v18M4.2 7.5l15.6 9M4.2 16.5l15.6-9"/></g></svg>'
 };
 
-const SHORT = { date: 'When', location: 'Where', people: 'Who', dish: 'Food', description: 'Story' };
+const SHORT = { date: 'When', location: 'Where', event: 'Occasion', people: 'Who', dish: 'Food', description: 'Story' };
 const SESSION_SIZE = 5;
 
 let state = null;
@@ -138,7 +138,7 @@ function jobHtml({ failures = true } = {}) {
   const job = jobs()[0];
   if (!job) return '';
   if (isActive(job)) {
-    return `<div class="job" role="status"><span class="spinner" aria-hidden="true"></span><div><strong>${job.kind === 'current' ? 'Importing the open photo…' : 'Finding a photo for you…'}</strong><span>Usually ready in under half a minute.</span></div></div>`;
+    return `<div class="job" role="status"><span class="spinner" aria-hidden="true"></span><div><strong>${job.kind === 'current' ? 'Importing the open photo…' : job.kind === 'refresh' ? 'Refreshing details…' : 'Finding a photo for you…'}</strong><span>Usually ready in under half a minute.</span></div></div>`;
   }
   if (failures && job.state === 'failed' && job.id !== dismissedJob && Date.now() - job.created < 15 * 60000) {
     return `<div class="job job-failed" role="status"><span class="notice-icon">${icon.alert}</span><div><strong>That photo didn’t make it</strong><span>${esc(job.error || 'Something interrupted the import.')}</span><div class="job-actions"><button class="btn btn-small btn-secondary" data-action="request" data-kind="${esc(job.kind)}">Try again</button><a class="btn btn-small btn-quiet" href="#settings">Settings</a><button class="btn btn-small btn-quiet" data-action="dismiss-job" data-id="${esc(job.id)}">Dismiss</button></div></div></div>`;
@@ -230,6 +230,7 @@ async function renderMemory(id, version) {
             : `<input id="field-${esc(q.key)}" name="${esc(q.key)}" value="${esc(q.answer)}" maxlength="1000" autocomplete="off">`}</div>`).join('')}
           <button class="btn btn-primary btn-block">Save details</button>
         </form>
+        <button class="btn btn-quiet btn-block" data-action="refresh" data-id="${esc(photo.id)}">Refresh details from Google Photos</button>
         <details class="card disclosure"><summary>Original details from Google Photos</summary><p class="muted">These can include stray text from the page. Copy anything useful into the fields above.</p><pre>${esc(photo.metadata?.rawDetails || 'No extra details came with this photo.')}</pre></details>
         <button class="btn btn-quiet btn-danger-text btn-block" data-action="delete" data-id="${esc(photo.id)}">Remove from Life Memory</button>
       </div>
@@ -251,7 +252,7 @@ function renderSettings() {
   const c = connection(), b = state?.browser || null, running = Boolean(b?.running);
   const recent = jobs().slice(0, 5);
   const standalone = window.matchMedia?.('(display-mode: standalone)').matches || navigator.standalone === true;
-  const jobLabel = job => `${job.kind === 'current' ? 'Open photo' : 'Picked photo'} · ${job.state === 'done' ? 'added' : job.state === 'failed' ? 'didn’t work' : 'in progress'}`;
+  const jobLabel = job => `${job.kind === 'current' ? 'Open photo' : job.kind === 'refresh' ? 'Refreshed details' : 'Picked photo'} · ${job.state === 'done' ? (job.kind === 'refresh' ? 'updated' : 'added') : job.state === 'failed' ? 'didn’t work' : 'in progress'}`;
   app.innerHTML = `<section class="screen settings">
     <div class="screen-head"><div><h1>Settings</h1><p class="muted">Everything behind the scenes, in one place.</p></div></div>
 
@@ -304,35 +305,46 @@ function renderSettings() {
 }
 
 // ---------- Session ----------
+// Each photo gets one round from the server: a multiple-choice question about its most memorable
+// known detail (tap, never type), or an open "take a moment" prompt when nothing can be asked.
+let picked = null;       // the option tapped this round ('' = "Not sure")
 async function loadPhoto(id) {
   current = await api(`/api/photos/${encodeURIComponent(id)}`);
-  const known = current.questions.map((q, i) => (q.answer ? i : -1)).filter(i => i >= 0);
-  questionIndex = known.length ? known[Math.floor(Math.random() * known.length)] : Math.min(4, current.questions.length - 1);
+  questionIndex = Math.max(0, current.questions.findIndex(q => q.key === current.ask));
   revealed = false;
+  picked = null;
   guess = '';
 }
 
 function renderGame() {
   if (!session || !current) return;
-  const total = session.ids.length, q = current.questions[questionIndex];
-  const panel = revealed
-    ? `<div class="answer">
-        <p class="eyebrow">${esc(q.source)}</p>
-        <p class="answer-text ${q.answer ? '' : 'answer-empty'}">${esc(q.answer || 'This detail is yours to add.')}</p>
-        ${guess.trim() ? `<p class="your-guess"><span>You recalled</span>${esc(guess.trim())}</p>` : ''}
-        <div class="field"><label for="remembered">${q.answer ? 'Not quite right? Correct it' : 'Save what you remember'}</label>
-          <div class="inline-save"><input id="remembered" value="${esc(q.answer || guess.trim())}" maxlength="1000" autocomplete="off"><button class="btn btn-secondary" data-action="save-answer">Save</button></div>
-        </div>
-      </div>`
-    : `<div class="field"><label for="guess">Your recollection <span class="optional">optional</span></label><textarea id="guess" rows="3" placeholder="What comes back to you?">${esc(guess)}</textarea></div>`;
-  const actions = revealed
-    ? `<p class="action-label" id="rate-label">How well did you remember?</p>
-       <div class="ratings" role="group" aria-labelledby="rate-label">
-        <button class="btn rate rate-again" data-action="rate" data-rating="again"><b>Forgot</b><span>Soon again</span></button>
-        <button class="btn rate rate-hard" data-action="rate" data-rating="hard"><b>Partly</b><span>Tomorrow</span></button>
-        <button class="btn rate rate-easy" data-action="rate" data-rating="easy"><b>Got it</b><span>In a while</span></button>
-       </div>`
-    : `<div class="reveal-row"><button class="btn btn-quiet" data-action="skip">Skip</button><button class="btn btn-primary btn-large" data-action="reveal">Reveal</button></div>`;
+  const total = session.ids.length, round = current.round || {}, choice = Array.isArray(round.options);
+  const right = choice && picked === round.correct;
+  const facts = (current.facts || []).length
+    ? `<dl class="facts" aria-label="Everything about this photo">${current.facts.map(f => `<div><dt>${esc(f.label)}</dt><dd>${esc(f.value)}</dd></div>`).join('')}</dl>`
+    : '<p class="muted">No details came with this photo yet. You can add some from Memories.</p>';
+  const options = choice
+    ? `<div class="options" role="group" aria-label="${esc(round.prompt)}">${round.options.map(o => {
+        const state = !revealed ? '' : o === round.correct ? 'is-correct' : o === picked ? 'is-wrong' : 'is-dim';
+        return `<button class="option ${state}" data-action="choose" data-value="${esc(o)}" ${revealed ? 'disabled' : ''}>${esc(o)}</button>`;
+      }).join('')}</div>
+      ${revealed ? '' : '<button class="btn btn-quiet btn-block not-sure" data-action="choose" data-value="">Not sure</button>'}`
+    : '';
+  const verdict = !revealed ? '' : choice
+    ? `<p class="verdict ${right ? 'verdict-right' : ''}" role="status">${right ? `Yes, ${esc(round.correct)}!` : `It was ${esc(round.correct)}.`}</p>`
+    : '<p class="verdict" role="status">Here’s what this photo holds.</p>';
+  const actions = !revealed
+    ? (choice
+        ? '<div class="reveal-row"><button class="btn btn-quiet" data-action="skip">Skip</button></div>'
+        : '<div class="reveal-row"><button class="btn btn-quiet" data-action="skip">Skip</button><button class="btn btn-primary btn-large" data-action="reveal">Reveal</button></div>')
+    : choice
+      ? '<button class="btn btn-primary btn-large btn-block" data-action="next">Next</button>'
+      : `<p class="action-label" id="rate-label">How much came back?</p>
+         <div class="ratings" role="group" aria-labelledby="rate-label">
+          <button class="btn rate rate-again" data-action="rate" data-rating="again"><b>Not much</b><span>Soon again</span></button>
+          <button class="btn rate rate-hard" data-action="rate" data-rating="hard"><b>Some</b><span>Tomorrow</span></button>
+          <button class="btn rate rate-easy" data-action="rate" data-rating="easy"><b>Lots</b><span>In a while</span></button>
+         </div>`;
   app.innerHTML = `<section class="session" aria-label="Memory ${session.index + 1} of ${total}">
     <div class="session-bar">
       <button class="icon-btn" data-action="end" aria-label="End session">${icon.close}</button>
@@ -342,15 +354,14 @@ function renderGame() {
     <div class="session-body">
       <figure class="session-photo"><img src="/api/photos/${esc(current.id)}/image" alt="Your memory photo. Look closely and recall its details."></figure>
       <div class="session-panel">
-        <div class="chips" role="group" aria-label="Choose a detail to recall">${current.questions.map((x, i) => `<button class="chip" data-action="question" data-index="${i}" aria-pressed="${i === questionIndex}">${esc(SHORT[x.key] || x.prompt)}${x.answer ? '<i aria-hidden="true"></i><span class="sr-only"> (has a saved answer)</span>' : ''}</button>`).join('')}</div>
-        <h2 class="prompt">${esc(q.prompt)}</h2>
-        <p class="muted hint">${esc(q.hint)}</p>
-        ${panel}
+        <h2 class="prompt">${esc(round.prompt || 'Take a moment with this photo.')}</h2>
+        ${!choice && round.hint && !revealed ? `<p class="muted hint">${esc(round.hint)}</p>` : ''}
+        ${options}
+        ${revealed ? `<div class="answer">${verdict}${facts}</div>` : ''}
       </div>
     </div>
     <div class="action-bar">${actions}</div>
   </section>`;
-  app.querySelector('#guess')?.addEventListener('input', event => { guess = event.target.value; });
 }
 
 function renderSummary() {
@@ -419,7 +430,7 @@ function applyState(next, { rerender = false } = {}) {
     for (const job of next.jobs ?? []) {
       const before = previous.jobs?.find(j => j.id === job.id);
       if (!isActive(before)) continue;
-      if (job.state === 'done') toast('A new memory just arrived.');
+      if (job.state === 'done') toast(job.kind === 'refresh' ? 'Details updated from Google Photos.' : 'A new memory just arrived.');
       else if (job.state === 'failed') toast('That photo didn’t make it. You can try again.');
     }
   }
@@ -474,15 +485,14 @@ const actions = {
     await startSession(shuffle(pool.map(p => p.id)).slice(0, SESSION_SIZE), '#play');
   },
   single: button => startSession([button.dataset.id], `#memory/${button.dataset.id}`),
-  question(button) { questionIndex = Number(button.dataset.index); revealed = false; renderGame(); },
-  reveal() { revealed = true; renderGame(); app.querySelector('.answer')?.scrollIntoView({ block: 'nearest', behavior: 'auto' }); },
-  async 'save-answer'() {
-    const value = document.querySelector('#remembered').value;
-    await api(`/api/photos/${encodeURIComponent(current.id)}/notes`, { [current.questions[questionIndex].key]: value });
-    current = await api(`/api/photos/${encodeURIComponent(current.id)}`);
-    renderGame();
-    toast('Saved for next time.');
+  choose(button) {
+    if (revealed) return;
+    picked = button.dataset.value; revealed = true; renderGame();
+    app.querySelector('.answer')?.scrollIntoView({ block: 'nearest', behavior: 'auto' });
   },
+  // Right means it comes back later; wrong or "Not sure" means it comes back soon.
+  next: () => advance(picked === current?.round?.correct ? 'easy' : 'again'),
+  reveal() { revealed = true; renderGame(); app.querySelector('.answer')?.scrollIntoView({ block: 'nearest', behavior: 'auto' }); },
   rate: button => advance(button.dataset.rating),
   skip: () => advance(),
   async request(button) {
@@ -504,6 +514,11 @@ const actions = {
     updateChrome();
     if (parseRoute().name === 'settings') renderSettings();
     toast({ stop: 'Photo browser turned off.', restart: 'Photo browser restarted.', show: 'The photo browser is now on your computer’s screen.', hide: 'Photo browser hidden again.', start: 'Photo browser is on.' }[op]);
+    schedulePoll(1500);
+  },
+  async refresh(button) {
+    await api('/api/jobs', { kind: 'refresh', id: button.dataset.id });
+    toast('Re-reading this photo’s details from Google Photos…');
     schedulePoll(1500);
   },
   async delete(button) {

@@ -55,7 +55,7 @@ Files:
 - `server.js`: HTTP endpoints, owner checks, request runner, SQLite storage, static files.
 - `lib/browser.js`: launching, stopping, and inspecting the dedicated Chrome; the minimal CDP client (Node's built-in `WebSocket`).
 - `lib/capture.js`: Google Photos DOM selectors, metadata extraction, in-tab download and resize. It is serialized into the page, so it must stay self-contained.
-- `lib/questions.js`: question templates and review intervals.
+- `lib/questions.js`: detail fields, choosing each photo's round (`buildRound`: priority occasion → place → people → food → year, rotating by review count; wrong options drawn from other photos with look-alikes removed, or nearby years), the reveal's `facts`, and review intervals.
 - `public/`: the phone-first web app.
 - `test/`: API tests (with a fake browser), capture fixtures, question/review checks.
 
@@ -64,10 +64,10 @@ API used by the app (all JSON; non-GET requests need `X-Memory-Client: 1`):
 | Endpoint | Purpose |
 |---|---|
 | `GET /api/state` | Photos, recent requests, review count, and `browser` status `{running, signedIn, url, error}` |
-| `POST /api/jobs` | Request a photo: `{kind: 'random'}` or `{kind: 'current'}` (the photo open in the browser) |
+| `POST /api/jobs` | Request a photo: `{kind: 'random'}`, `{kind: 'current'}` (the photo open in the browser), or `{kind: 'refresh', id}` (re-read a stored memory's details, keeping notes) |
 | `GET /api/browser` | Browser status |
 | `POST /api/browser/start` · `/stop` · `/restart` | Control the dedicated Chrome |
-| `GET/POST/DELETE /api/photos/:id…` | Questions, image, notes, reviews, removal |
+| `GET/POST/DELETE /api/photos/:id…` | The photo's `round` (one multiple-choice question), `facts` for the reveal, image, notes, reviews, removal |
 
 `signedIn` is `true` when a Google Photos tab is open, `false` when the profile sits on Google's sign-in or about page, and `null` when unknown (for example, browser stopped). Right after a start it can briefly read `true` before Google redirects a signed-out profile.
 
@@ -119,6 +119,8 @@ Findings from live runs (Chrome 158, English UI, December 2026). Update this sec
 - **Motion photos.** Some viewers have no dated `aria-label` and ignore the first Info click. Capture retries Info once, and in random mode falls back to the clicked thumbnail's label for the date.
 - **Location text.** The place field can include "Estimated location" and "Learn more"; only the first line is kept.
 - **Image load time.** On a freshly loaded page the full-size image can take several seconds; capture waits up to about 10 seconds.
+- **People and albums.** The panel text has a `People` section (names Google already knows, plus lines like "3 faces available to add", which are skipped) and an `Albums` section (album names and "N items · …" lines with date ranges). The photo's own date is read from the `Details` section on, because album date ranges come first. Labelled fields `Time taken: …`, `Camera name: …` and `Filename: …` are read by their `aria-label`.
+- **Panel already open.** Google remembers the Info panel's state. A visible `Close info` button means it is open; clicking `Open info` then would close it, so capture checks first.
 - **Probing a change.** With the browser running you can inspect the live page through `http://127.0.0.1:9223` (for example `curl -s http://127.0.0.1:9223/json/list`, or a CDP client calling `Runtime.evaluate`). Then update `lib/capture.js` and its fixture in `test/capture.test.js`.
 
 ## Run from a checkout

@@ -16,12 +16,14 @@ Ask for a photo in the app. The server opens Google Photos in a dedicated Chrome
 
 The profile needs one Google sign-in, done by you in that window. After that the server can start, stop, and reuse the browser on its own whenever a photo is requested, as long as the computer is on and logged in to its desktop. The game itself keeps working from the phone even when the browser is closed.
 
-## What becomes a question
+## How a round works
 
-- Dates and places, when Google Photos shows them.
-- Who was there, dishes, and personal stories, which you add and correct.
-- Raw visible Info text is kept with each memory for inspection.
-- Nothing is guessed by AI. Recall is self-rated. Forgotten photos return in 10 minutes and hard ones in one day. Remembered ones return after 3 days at first, then the gap doubles up to 90 days.
+Each photo asks **one** question, about its most memorable known detail: the occasion (from album names), then the place, who was there, and the year. You answer by tapping one of four options, or **Not sure**; nothing needs typing. The wrong options are real places, occasions and people from your other photos, or nearby years, and look-alikes of the right answer are left out. Tapping reveals everything known about the photo: date and time, place, occasion, people, description and camera.
+
+- A right answer brings the photo back later; a wrong answer or **Not sure** brings it back soon. Gaps run from 10 minutes up to 90 days.
+- Later rounds of the same photo rotate to its other details.
+- When nothing can be asked as a choice, the photo becomes a quiet "take a moment" prompt with a reveal and a three-way "how much came back?".
+- Details come from Google Photos' Info panel: the date from the photo itself (not album date ranges), time, place, album names, faces Google has named, description, camera and file name. Correct or add details on the memory's page in **Memories**. **Refresh details from Google Photos** re-reads them and keeps your notes. Nothing is guessed by AI.
 
 Extraction recognizes English Google Photos labels and depends on Google's page layout, which can change. Known layout details are recorded in [Live Google Photos notes](docs/SETUP_HANDOFF.md#live-google-photos-notes). Missing details stay blank.
 

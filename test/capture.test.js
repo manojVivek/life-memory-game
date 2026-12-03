@@ -17,11 +17,17 @@ test('capture reads a full photo and visible metadata without inventing people o
   assert.equal(result.source,'https://photos.google.com/photo/test');
   assert.equal(result.metadata.date,'Nov 1, 2020');assert.equal(result.metadata.location,'Chennai');
   assert.equal(result.metadata.description,'Family lunch');assert.equal(result.metadata.filename,'IMG_123.jpg');
-  assert.equal(result.image,'data:image/jpeg;base64,/9j/');assert.equal(globalThis.lastCanvas.width,1600);assert.equal(globalThis.lastCanvas.height,800);assert.equal(result.metadata.people,undefined);assert.equal(result.metadata.dish,undefined);
+  assert.equal(result.image,'data:image/jpeg;base64,/9j/');assert.equal(globalThis.lastCanvas.width,1600);assert.equal(globalThis.lastCanvas.height,800);assert.equal(result.metadata.people,'');assert.equal(result.metadata.event,'');assert.equal(result.metadata.dish,undefined);
 });
 test('capture leaves absent facts blank and rejects non-photo pages',async()=>{
   fixture({details:'Info\nAdd a description\nAdd a location'});
   const result=await captureGooglePhoto('current');assert.equal(result.metadata.date,'');assert.equal(result.metadata.location,'');
   fixture({photo:false});assert.match((await captureGooglePhoto('current')).error,/individual photo/);
   assert.match((await captureGooglePhoto('random')).error,/No photo thumbnails/);
+});
+
+test('capture reads named people and albums, and ignores album date ranges for the date',async()=>{
+  fixture({details:'Info\nAdd a description\nPeople\n3 faces available to add\nAsha\nAlbums\nWedding Photos\n6309 items  ·  Shared  ·  9 Jan 2018 – 15 Feb 2021\nDetails\n14 Feb 2021\nSun, 11:35\nIMG_1.jpg'});
+  const {metadata}=await captureGooglePhoto('current');
+  assert.equal(metadata.people,'Asha');assert.equal(metadata.event,'Wedding Photos');assert.equal(metadata.date,'14 Feb 2021');
 });
