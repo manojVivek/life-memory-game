@@ -288,6 +288,7 @@ function renderSettings() {
         <li>Your photos and notes are stored on your own computer, at up to 1600px.</li>
         <li>Only you can open this app, over your private network.</li>
         <li>Nothing is sent to an AI service. Dates and places come from what Google Photos shows; the rest is yours to add.</li>
+        <li>To name a landmark, a photo's GPS position (only that) is looked up once on Wikipedia, for places within 100 m.</li>
         <li>Your Google sign-in stays inside the photo browser on your computer.</li>
         <li>Removing a memory here never touches the original in Google Photos.</li>
       </ul>
@@ -316,12 +317,19 @@ async function loadPhoto(id) {
   guess = '';
 }
 
+// A fact's value; the landmark also gets its Wikipedia summary and a link to the article.
+function fact(f) {
+  const link = /^https:\/\/en\.wikipedia\.org\/wiki\//.test(f.link || '') ? f.link : '';
+  const name = link ? `<a href="${esc(link)}" target="_blank" rel="noopener noreferrer">${esc(f.value)}</a>` : esc(f.value);
+  return f.detail ? `${name}<p class="fact-about">${esc(f.detail)} <span class="fact-source">Wikipedia</span></p>` : name;
+}
+
 function renderGame() {
   if (!session || !current) return;
   const total = session.ids.length, round = current.round || {}, choice = Array.isArray(round.options);
   const right = choice && picked === round.correct;
   const facts = (current.facts || []).length
-    ? `<dl class="facts" aria-label="Everything about this photo">${current.facts.map(f => `<div><dt>${esc(f.label)}</dt><dd>${esc(f.value)}</dd></div>`).join('')}</dl>`
+    ? `<dl class="facts" aria-label="Everything about this photo">${current.facts.map(f => `<div><dt>${esc(f.label)}</dt><dd>${fact(f)}</dd></div>`).join('')}</dl>`
     : '<p class="muted">No details came with this photo yet. You can add some from Memories.</p>';
   const options = choice
     ? `<div class="options" role="group" aria-label="${esc(round.prompt)}">${round.options.map(o => {

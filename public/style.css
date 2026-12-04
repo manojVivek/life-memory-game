@@ -275,6 +275,9 @@ input:focus-visible, textarea:focus-visible { outline: 3px solid var(--accent); 
 .facts > div + div { border-top: 1px solid var(--line); }
 .facts dt { color: var(--muted); font-size: 15px; flex: none; }
 .facts dd { margin: 0; min-width: 0; }
+.facts dd:has(.fact-about) { flex: 1 1 100%; }
+.fact-about { margin-top: 6px; color: var(--muted); font-size: 15px; line-height: 1.45; }
+.fact-source { font-size: 12px; letter-spacing: .04em; opacity: .75; }
 
 /* ---------- Session ---------- */
 .session { min-height: 100vh; min-height: 100dvh; display: flex; flex-direction: column; max-width: 1120px; margin: 0 auto; }

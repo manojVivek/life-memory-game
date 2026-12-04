@@ -6,11 +6,12 @@ import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import { normalizeMetadata, questions, buildRound, facts, nextReview } from './lib/questions.js';
 import { createBrowser } from './lib/browser.js';
+import { findLandmark } from './lib/landmark.js';
 
 const root = path.dirname(fileURLToPath(import.meta.url));
 const fail = (status, message) => { throw Object.assign(new Error(message), { status }); };
 const clean = (value, max = 1000) => typeof value === 'string' ? value.trim().slice(0, max) : '';
-export function createApp({ dataDir = process.env.DATA_DIR || path.join(root, 'data'), publicUrl = process.env.PUBLIC_URL || 'http://127.0.0.1:3210', owner = process.env.TAILNET_OWNER || '', browser = createBrowser() } = {}) {
+export function createApp({ dataDir = process.env.DATA_DIR || path.join(root, 'data'), publicUrl = process.env.PUBLIC_URL || 'http://127.0.0.1:3210', owner = process.env.TAILNET_OWNER || '', browser = createBrowser(), landmarks = findLandmark } = {}) {
   mkdirSync(dataDir, { recursive: true, mode: 0o700 });
   const db = new DatabaseSync(path.join(dataDir, 'memory.sqlite'));
   db.exec(`PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON;
@@ -64,6 +65,8 @@ export function createApp({ dataDir = process.env.DATA_DIR || path.join(root, 'd
         const exclude = db.prepare('SELECT source FROM photos').all().map(p => p.source.split('/photo/')[1]);
         photo = await browser.capture(kind, { exclude });
       }
+      // Name a landmark within 100 m of where it was taken (Wikipedia); blank when none or offline.
+      if (photo?.metadata && typeof photo.metadata === 'object') Object.assign(photo.metadata, await landmarks(photo.metadata.coordinates));
       const result = importPhoto(photo);
       db.prepare("UPDATE jobs SET state='done',result=?,error='' WHERE id=?").run(JSON.stringify(result), id);
     } catch (error) {

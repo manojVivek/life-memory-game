@@ -10,14 +10,15 @@ const png='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAA
 test('browser-driven request, import, recall, persistence and authorization',async t=>{
   const directory=mkdtempSync(path.join(tmpdir(),'memory-test-'));
   // Stands in for lib/browser.js: the next capture result (or error) is set by the test.
-  const photo={source:'https://photos.google.com/u/0/photo/test-id',image:png,metadata:{date:'Nov 1, 2020',location:'Chennai',people:'',rawDetails:'Info\nNov 1, 2020'}};
+  const photo={source:'https://photos.google.com/u/0/photo/test-id',image:png,metadata:{date:'Nov 1, 2020',location:'Chennai',coordinates:'13.0827,80.2707',people:'',rawDetails:'Info\nNov 1, 2020'}};
   let next=photo,running=false,release,lastOptions;
   const browser={
     async status(){return {running,signedIn:running?true:null,url:null,error:null};},
     async start(){running=true;return this.status();},async stop(){running=false;return this.status();},async restart(){running=true;return this.status();},async show(){running=true;return this.status();},async hide(){running=true;return this.status();},
     async capture(kind,options){lastOptions=options;await new Promise(r=>release=r);if(next instanceof Error)throw next;return next;},
   };
-  const {server,db}=createApp({dataDir:directory,publicUrl:'https://memory.example.ts.net:3210',owner:'owner@example.test',browser});
+  const looked=[];const landmarks=async c=>{looked.push(c);return {landmark:'Marina Beach',landmarkAbout:'A beach in Chennai.',landmarkUrl:'https://en.wikipedia.org/wiki/Marina_Beach'};};
+  const {server,db}=createApp({dataDir:directory,publicUrl:'https://memory.example.ts.net:3210',owner:'owner@example.test',browser,landmarks});
   await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
   t.after(()=>{server.close();db.close();rmSync(directory,{recursive:true,force:true});});
   const base=`http://127.0.0.1:${server.address().port}`;
@@ -69,6 +70,7 @@ test('browser-driven request, import, recall, persistence and authorization',asy
   assert.equal((await req('/api/state')).data.photos.length,1);
   const quiz=(await req(`/api/photos/${id}`)).data;
   assert.equal(quiz.questions[0].answer,'Nov 1, 2020');assert.equal(quiz.ask,'date');assert.deepEqual(quiz.round.options.length,4);assert.ok(quiz.facts.some(f=>f.label==='Where'&&f.value==='Chennai'));
+  assert.equal(looked[0],'13.0827,80.2707');assert.deepEqual(quiz.facts.find(f=>f.label==='Landmark'),{label:'Landmark',value:'Marina Beach',detail:'A beach in Chennai.',link:'https://en.wikipedia.org/wiki/Marina_Beach'});
   assert.equal(quiz.questions.find(q=>q.key==='people').answer,'');
   assert.equal((await req(`/api/photos/${id}/notes`,{method:'POST',body:{people:'Family',dish:'Dosa'}})).status,200);
   // Reimport must preserve personal corrections and history.

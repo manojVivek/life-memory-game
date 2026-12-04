@@ -121,6 +121,7 @@ Findings from live runs (Chrome 158, English UI, December 2026). Update this sec
 - **Image load time.** On a freshly loaded page the full-size image can take several seconds; capture waits up to about 10 seconds.
 - **People and albums.** The panel text has a `People` section (names Google already knows, plus lines like "3 faces available to add", which are skipped) and an `Albums` section (album names and "N items · …" lines with date ranges). The photo's own date is read from the `Details` section on, because album date ranges come first. Labelled fields `Time taken: …`, `Camera name: …` and `Filename: …` are read by their `aria-label`.
 - **Panel already open.** Google remembers the Info panel's state. A visible `Close info` button means it is open; clicking `Open info` then would close it, so capture checks first.
+- **GPS position.** The Info panel's map is a link titled "Show location of photo on Google Maps" to `https://www.google.com/maps?q=loc:41.8992,12.4768`. Google keeps hidden zero-size copies of it for other photos, so only the visible one is read. Photos without a position have no map. The coordinates feed the Wikipedia landmark lookup (`lib/landmark.js`), which also runs when a memory is refreshed.
 - **Probing a change.** With the browser running you can inspect the live page through `http://127.0.0.1:9223` (for example `curl -s http://127.0.0.1:9223/json/list`, or a CDP client calling `Runtime.evaluate`). Then update `lib/capture.js` and its fixture in `test/capture.test.js`.
 
 ## Run from a checkout

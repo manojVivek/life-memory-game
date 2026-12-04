@@ -23,6 +23,7 @@ Each photo asks **one** question, about its most memorable known detail: the occ
 - A right answer brings the photo back later; a wrong answer or **Not sure** brings it back soon. Gaps run from 10 minutes up to 90 days.
 - Later rounds of the same photo rotate to its other details.
 - When nothing can be asked as a choice, the photo becomes a quiet "take a moment" prompt with a reveal and a three-way "how much came back?".
+- **Landmark.** When a photo has a GPS position, the reveal names the most notable Wikipedia landmark within 100 m (for example the Pantheon for a photo taken in Piazza della Rotonda), with a two-sentence summary and a link to the article. The lookup happens once, when the photo is captured or refreshed, and sends only the coordinates to English Wikipedia. Homes, streets and other places without a nearby article show no landmark, and a failed lookup never stops a capture.
 - Details come from Google Photos' Info panel: the date from the photo itself (not album date ranges), time, place, album names, faces Google has named, description, camera and file name. Correct or add details on the memory's page in **Memories**. **Refresh details from Google Photos** re-reads them and keeps your notes. Nothing is guessed by AI.
 
 Extraction recognizes English Google Photos labels and depends on Google's page layout, which can change. Known layout details are recorded in [Live Google Photos notes](docs/SETUP_HANDOFF.md#live-google-photos-notes). Missing details stay blank.
@@ -43,7 +44,7 @@ Configuration is in `deploy/life-memory.service` and `~/.config/life-memory/envi
 
 ## Security notes
 
-The DevTools port is loopback-only, but any program running as this user can control the dedicated Chrome profile and its Google session through it. Your main Chrome profile is not involved. The server only runs a fixed capture function in the page and never fetches client-supplied URLs.
+The DevTools port is loopback-only, but any program running as this user can control the dedicated Chrome profile and its Google session through it. Your main Chrome profile is not involved. The server only runs a fixed capture function in the page and never fetches client-supplied URLs. Its only other outside request is the Wikipedia landmark lookup, which sends a photo's coordinates and nothing else.
 
 ## Validation
 
