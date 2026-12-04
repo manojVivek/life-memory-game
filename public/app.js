@@ -273,6 +273,7 @@ function renderSettings() {
       <h2 id="set-add">Add photos</h2>
       <div class="setting-row"><div><strong>Pick a photo</strong><span>Chooses one from your Google Photos library.</span></div><button class="btn btn-secondary btn-small" data-action="request" data-kind="random" ${activeJob() ? 'disabled' : ''}>Pick</button></div>
       <div class="setting-row"><div><strong>Import the open photo</strong><span>Brings in whichever photo is open in the photo browser on your computer.</span></div><button class="btn btn-secondary btn-small" data-action="request" data-kind="current" ${activeJob() ? 'disabled' : ''}>Import</button></div>
+      ${placesRow()}
       ${jobHtml({ failures: false })}
       ${recent.length ? `<h3>Recent requests</h3><ul class="log">${recent.map(job => `<li class="log-${esc(job.state)}"><i class="status-dot" aria-hidden="true"></i><div><strong>${esc(jobLabel(job))}</strong>${job.state === 'failed' && job.error ? `<span>${esc(job.error)}</span>` : ''}</div><time>${esc(ago(job.created))}</time></li>`).join('')}</ul>` : ''}
     </section>
@@ -288,7 +289,7 @@ function renderSettings() {
         <li>Your photos and notes are stored on your own computer, at up to 1600px.</li>
         <li>Only you can open this app, over your private network.</li>
         <li>Nothing is sent to an AI service. Dates and places come from what Google Photos shows; the rest is yours to add.</li>
-        <li>To name a landmark, a photo's GPS position (only that) is looked up once on Wikipedia, for places within 100 m.</li>
+        <li>Wikipedia is asked two things: the landmark within 100 m of a photo's GPS position (only the position is sent), and where your library's place names are (only the names are sent).</li>
         <li>Your Google sign-in stays inside the photo browser on your computer.</li>
         <li>Removing a memory here never touches the original in Google Photos.</li>
       </ul>
@@ -322,6 +323,17 @@ function fact(f) {
   const link = /^https:\/\/en\.wikipedia\.org\/wiki\//.test(f.link || '') ? f.link : '';
   const name = link ? `<a href="${esc(link)}" target="_blank" rel="noopener noreferrer">${esc(f.value)}</a>` : esc(f.value);
   return f.detail ? `${name}<p class="fact-about">${esc(f.detail)} <span class="fact-source">Wikipedia</span></p>` : name;
+}
+
+// Places from the library's Google Photos Places page: they make "Where was this?" offer nearby
+// places as the wrong answers.
+function placesRow() {
+  const p = state?.places;
+  if (!p) return '';
+  const what = p.syncing ? 'Reading your places from Google Photos…'
+    : p.total ? `${p.total} places, ${p.located} on the map${p.synced ? ` · updated ${ago(p.synced)}` : ''}. Wrong answers to “Where was this?” are your own places near the right one.`
+    : 'Reads your library’s places so “Where was this?” offers nearby places as wrong answers. Runs by itself weekly.';
+  return `<div class="setting-row"><div><strong>Your places</strong><span>${esc(what)}</span>${p.error && !p.syncing ? `<span class="error-text">${esc(p.error)}</span>` : ''}</div><button class="btn btn-secondary btn-small" data-action="sync-places" ${p.syncing || activeJob() ? 'disabled' : ''}>${p.total ? 'Update' : 'Read'}</button></div>`;
 }
 
 function renderGame() {
@@ -442,7 +454,7 @@ function applyState(next, { rerender = false } = {}) {
       else if (job.state === 'failed') toast('That photo didn’t make it. You can try again.');
     }
   }
-  const snapshot = s => JSON.stringify([s?.photos, s?.jobs, s?.browser, s?.reviews]);
+  const snapshot = s => JSON.stringify([s?.photos, s?.jobs, s?.browser, s?.reviews, s?.places]);
   const changed = snapshot(previous) !== snapshot(next);
   state = next;
   const route = parseRoute();
@@ -508,6 +520,13 @@ const actions = {
     applyState(await api('/api/state'));
     renderRoute();
     schedulePoll(1200);
+  },
+  async 'sync-places'() {
+    const places = await api('/api/places/sync', {});
+    state = { ...state, places };
+    if (parseRoute().name === 'settings') renderSettings();
+    toast('Reading your places from Google Photos…');
+    schedulePoll(3000);
   },
   'dismiss-job'(button) {
     dismissedJob = button.dataset.id;

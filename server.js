@@ -6,21 +6,76 @@ import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import { normalizeMetadata, questions, buildRound, facts, nextReview } from './lib/questions.js';
 import { createBrowser } from './lib/browser.js';
-import { findLandmark } from './lib/landmark.js';
+import { findLandmark, parseCoordinates } from './lib/landmark.js';
+import { geocode, placeKey, shortPlace, rankPlaces } from './lib/places.js';
 
 const root = path.dirname(fileURLToPath(import.meta.url));
 const fail = (status, message) => { throw Object.assign(new Error(message), { status }); };
 const clean = (value, max = 1000) => typeof value === 'string' ? value.trim().slice(0, max) : '';
-export function createApp({ dataDir = process.env.DATA_DIR || path.join(root, 'data'), publicUrl = process.env.PUBLIC_URL || 'http://127.0.0.1:3210', owner = process.env.TAILNET_OWNER || '', browser = createBrowser(), landmarks = findLandmark } = {}) {
+export function createApp({ dataDir = process.env.DATA_DIR || path.join(root, 'data'), publicUrl = process.env.PUBLIC_URL || 'http://127.0.0.1:3210', owner = process.env.TAILNET_OWNER || '', browser = createBrowser(), landmarks = findLandmark, geocodePlaces = geocode } = {}) {
   mkdirSync(dataDir, { recursive: true, mode: 0o700 });
   const db = new DatabaseSync(path.join(dataDir, 'memory.sqlite'));
   db.exec(`PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON;
     CREATE TABLE IF NOT EXISTS photos (id TEXT PRIMARY KEY, source TEXT UNIQUE NOT NULL, image BLOB NOT NULL, mime TEXT NOT NULL, metadata TEXT NOT NULL, notes TEXT NOT NULL DEFAULT '{}', imported INTEGER NOT NULL, due INTEGER NOT NULL DEFAULT 0, interval INTEGER NOT NULL DEFAULT 0);
     CREATE TABLE IF NOT EXISTS reviews (id TEXT PRIMARY KEY, photo TEXT NOT NULL REFERENCES photos(id) ON DELETE CASCADE, rating TEXT NOT NULL, created INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS jobs (id TEXT PRIMARY KEY, kind TEXT NOT NULL, state TEXT NOT NULL, device TEXT, created INTEGER NOT NULL, claimed INTEGER, result TEXT, error TEXT);
+    -- Every place the user has photos from; see lib/places.js. origin: 'photo' (a captured photo's
+    -- own GPS position), 'wikipedia' (the name looked up), 'unknown' (looked up, not found), or
+    -- NULL (not looked up yet).
+    CREATE TABLE IF NOT EXISTS places (key TEXT PRIMARY KEY, name TEXT NOT NULL, lat REAL, lon REAL, origin TEXT, updated INTEGER NOT NULL);
+    CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
     -- Extension pairing was replaced by the server-controlled browser.
     DROP TABLE IF EXISTS devices; DROP TABLE IF EXISTS pairing;
   `);
+  const getMeta = key => db.prepare('SELECT value FROM meta WHERE key=?').get(key)?.value ?? null;
+  const setMeta = (key, value) => db.prepare('INSERT INTO meta (key,value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value').run(key, String(value));
+  // A captured photo's own position is exact: it always wins over a looked-up one.
+  function rememberPlace(metadata) {
+    const point = parseCoordinates(metadata?.coordinates), name = shortPlace(metadata?.location);
+    if (!point || !name) return;
+    db.prepare(`INSERT INTO places (key,name,lat,lon,origin,updated) VALUES (?,?,?,?,'photo',?)
+      ON CONFLICT(key) DO UPDATE SET lat=excluded.lat,lon=excluded.lon,origin='photo',updated=excluded.updated`).run(placeKey(name), name, point.lat, point.lon, Date.now());
+  }
+  for (const p of db.prepare('SELECT metadata FROM photos').all()) rememberPlace(JSON.parse(p.metadata));
+  // One browser, one task at a time: photo requests and the places sync take turns.
+  let browserQueue = Promise.resolve();
+  const exclusive = task => { const run = browserQueue.then(task, task); browserQueue = run.catch(() => {}); return run; };
+  // Learn every place in the library from Google Photos' Places page, then position new names
+  // from Wikipedia. Runs on its own about once a week, after a photo arrives, or from Settings.
+  let syncing = null;
+  const PLACES_EVERY = 7 * 86400000;
+  function syncPlaces() {
+    syncing ||= (async () => {
+      try {
+        const names = await exclusive(() => browser.places());
+        const now = Date.now();
+        const add = db.prepare('INSERT INTO places (key,name,origin,updated) VALUES (?,?,NULL,?) ON CONFLICT(key) DO NOTHING');
+        for (const name of names) if (placeKey(name)) add.run(placeKey(name), shortPlace(name), now);
+        const pending = db.prepare('SELECT key,name FROM places WHERE origin IS NULL').all();
+        const found = await geocodePlaces(pending.map(p => p.name));
+        const set = db.prepare("UPDATE places SET lat=?,lon=?,origin=?,updated=? WHERE key=? AND origin IS NULL");
+        for (const p of pending) { const at = found.get(p.name); set.run(at?.lat ?? null, at?.lon ?? null, at ? 'wikipedia' : 'unknown', now, p.key); }
+        setMeta('placesSynced', now); setMeta('placesError', '');
+      } catch (error) { setMeta('placesError', clean(error.message, 300) || 'Places could not be read'); setMeta('placesTried', Date.now()); }
+      finally { syncing = null; }
+    })();
+    return syncing;
+  }
+  const placesDue = () => Date.now() - Math.max(Number(getMeta('placesSynced')) || 0, Number(getMeta('placesTried')) || 0) > PLACES_EVERY;
+  function placesStatus() {
+    const counts = db.prepare("SELECT COUNT(*) AS total, SUM(lat IS NOT NULL) AS located FROM places").get();
+    return { total: counts.total, located: counts.located || 0, synced: Number(getMeta('placesSynced')) || null, syncing: !!syncing, error: getMeta('placesError') || '' };
+  }
+  // Wrong answers for "Where was this?": the user's own places nearest the right one.
+  function placeOptions(metadata, notes, others) {
+    const answer = clean(notes.location ?? metadata.location);
+    const own = parseCoordinates(metadata.coordinates);
+    const known = db.prepare('SELECT name,lat,lon FROM places WHERE key=?').get(placeKey(answer));
+    const at = (!Object.hasOwn(notes, 'location') && own) || (known?.lat != null ? { lat: known.lat, lon: known.lon } : null);
+    // Known positions first: the first entry of a name is the one kept.
+    const candidates = [...db.prepare('SELECT name,lat,lon FROM places').all(), ...others];
+    return { names: rankPlaces({ name: answer, ...(at || {}) }, candidates), ranked: !!at };
+  }
   const origin = new URL(publicUrl).origin;
   const localPort = Number(process.env.PORT || 3210);
   const allowedHosts = new Set([new URL(publicUrl).host, `127.0.0.1:${localPort}`, `localhost:${localPort}`]);
@@ -60,15 +115,17 @@ export function createApp({ dataDir = process.env.DATA_DIR || path.join(root, 'd
         // Re-read a stored memory's details from Google Photos; saved notes are kept by importPhoto.
         const stored = db.prepare('SELECT source FROM photos WHERE id=?').get(photoId);
         if (!stored) throw new Error('That memory no longer exists');
-        photo = await browser.capture('current', { url: stored.source });
+        photo = await exclusive(() => browser.capture('current', { url: stored.source }));
       } else {
         const exclude = db.prepare('SELECT source FROM photos').all().map(p => p.source.split('/photo/')[1]);
-        photo = await browser.capture(kind, { exclude });
+        photo = await exclusive(() => browser.capture(kind, { exclude }));
       }
       // Name a landmark within 100 m of where it was taken (Wikipedia); blank when none or offline.
       if (photo?.metadata && typeof photo.metadata === 'object') Object.assign(photo.metadata, await landmarks(photo.metadata.coordinates));
       const result = importPhoto(photo);
+      rememberPlace(normalizeMetadata(photo.metadata));
       db.prepare("UPDATE jobs SET state='done',result=?,error='' WHERE id=?").run(JSON.stringify(result), id);
+      if (placesDue()) syncPlaces();
     } catch (error) {
       db.prepare("UPDATE jobs SET state='failed',error=? WHERE id=?").run(clean(error.message, 500) || 'Photo request failed', id);
     }
@@ -92,11 +149,12 @@ export function createApp({ dataDir = process.env.DATA_DIR || path.join(root, 'd
       if (req.method === 'GET' && pathname === '/api/state') {
         const photos = db.prepare('SELECT id,imported,due,interval,notes,metadata FROM photos ORDER BY imported DESC').all().map(p => ({...p, notes:JSON.parse(p.notes), metadata:JSON.parse(p.metadata), image:`/api/photos/${p.id}/image`}));
         db.prepare("UPDATE jobs SET state='failed',error='The browser did not finish the request. Try again.' WHERE state IN ('pending','running') AND created < ?").run(Date.now()-180000);
-        return json(res,200,{photos,jobs:db.prepare('SELECT id,kind,state,error,created FROM jobs ORDER BY created DESC LIMIT 8').all(),reviews:db.prepare('SELECT COUNT(*) AS total FROM reviews').get().total,publicUrl,browser:await browser.status()});
+        return json(res,200,{photos,jobs:db.prepare('SELECT id,kind,state,error,created FROM jobs ORDER BY created DESC LIMIT 8').all(),reviews:db.prepare('SELECT COUNT(*) AS total FROM reviews').get().total,publicUrl,browser:await browser.status(),places:placesStatus()});
       }
       const browserMatch = pathname.match(/^\/api\/browser(?:\/(start|stop|restart|show|hide))?$/);
       if (browserMatch && req.method === 'GET' && !browserMatch[1]) return json(res,200,await browser.status());
       if (browserMatch && req.method === 'POST' && browserMatch[1]) { await body(req); return json(res,200,await browser[browserMatch[1]]()); }
+      if (req.method === 'POST' && pathname === '/api/places/sync') { await body(req); syncPlaces(); return json(res,202,placesStatus()); }
       if (req.method === 'POST' && pathname === '/api/jobs') {
         const data=await body(req);
         if (!['current','random','refresh'].includes(data.kind)) fail(400,'Unknown photo request');
@@ -115,12 +173,16 @@ export function createApp({ dataDir = process.env.DATA_DIR || path.join(root, 'd
           const metadata=JSON.parse(p.metadata), notes=JSON.parse(p.notes), list=questions(metadata,notes);
           const round=db.prepare('SELECT COUNT(*) AS n FROM reviews WHERE photo=?').get(p.id).n;
           // Wrong options come from the user's other photos (their saved notes win over Google's details).
-          const pool={};
+          const pool={}, otherPlaces=[];
           for (const o of db.prepare('SELECT metadata,notes FROM photos WHERE id<>?').all(p.id)) {
             const m=JSON.parse(o.metadata), n=JSON.parse(o.notes);
             for (const key of ['location','event','people','dish']) { const v=n[key] ?? m[key]; if (v) (pool[key] ||= []).push(v); }
+            const v=n.location ?? m.location; if (v) otherPlaces.push({name:v,...(!Object.hasOwn(n,'location') && parseCoordinates(m.coordinates) || {})});
           }
-          const ask=buildRound(list,round,pool);
+          // Places: nearest of the user's own places first (Rome → Florence, Pisa, Milan).
+          const places=placeOptions(metadata,notes,otherPlaces);
+          pool.location=places.names;
+          const ask=buildRound(list,round,pool,{ranked:places.ranked?['location']:[]});
           return json(res,200,{...p,image:undefined,metadata,notes,questions:list,ask:ask.key,round:ask,facts:facts(metadata,notes)});
         }
         if (req.method==='POST' && photoMatch[2]==='notes') {
