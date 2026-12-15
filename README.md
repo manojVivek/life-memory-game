@@ -29,6 +29,12 @@ Each photo asks **one** question, about its most memorable known detail: the occ
 
 Extraction recognizes English Google Photos labels and depends on Google's page layout, which can change. Known layout details are recorded in [Live Google Photos notes](docs/SETUP_HANDOFF.md#live-google-photos-notes). Missing details stay blank.
 
+## Reminders
+
+**Settings → Reminders** sends notifications to the phone, even with the app closed. On iPhone this only works from the Home Screen app. Choose **Daily** at a set time (this computer's clock, default 8:00 pm), **Every 5 min** for testing, or **Off**. The first device to turn notifications on starts in testing mode, which becomes the daily reminder after two hours. Tapping a notification opens a round, which needs Tailscale connected. A daily reminder missed because the computer was asleep or offline is still sent up to two hours late.
+
+`lib/push.js` implements Web Push with Node's own crypto, `lib/reminders.js` holds the schedule, and `public/sw.js` shows the notification. The signing key and device subscriptions live in the database.
+
 ## Run and maintain
 
 Requires Node.js 22.13 or later and Google Chrome with Hyprland for the browser window. There are no npm dependencies.
@@ -45,7 +51,7 @@ Configuration is in `deploy/life-memory.service` and `~/.config/life-memory/envi
 
 ## Security notes
 
-The DevTools port is loopback-only, but any program running as this user can control the dedicated Chrome profile and its Google session through it. Your main Chrome profile is not involved. The server only runs a fixed capture function in the page and never fetches client-supplied URLs. Its only other outside requests go to English Wikipedia: the landmark lookup, which sends a photo's coordinates and nothing else, and the places lookup, which sends the names on your Google Photos Places page.
+The DevTools port is loopback-only, but any program running as this user can control the dedicated Chrome profile and its Google session through it. Your main Chrome profile is not involved. The server only runs a fixed capture function in the page and never fetches client-supplied URLs. Reminders go through the device's push service (Apple, Google, Mozilla or Microsoft; no other address is accepted) and are encrypted for that device. Its only other outside requests go to English Wikipedia: the landmark lookup, which sends a photo's coordinates and nothing else, and the places lookup, which sends the names on your Google Photos Places page.
 
 ## Validation
 

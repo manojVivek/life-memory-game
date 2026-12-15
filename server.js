@@ -7,12 +7,13 @@ import path from 'node:path';
 import { normalizeMetadata, questions, buildRound, facts, nextReview } from './lib/questions.js';
 import { createBrowser } from './lib/browser.js';
 import { findLandmark, parseCoordinates } from './lib/landmark.js';
+import { createReminders } from './lib/reminders.js';
 import { geocode, placeKey, shortPlace, rankPlaces } from './lib/places.js';
 
 const root = path.dirname(fileURLToPath(import.meta.url));
 const fail = (status, message) => { throw Object.assign(new Error(message), { status }); };
 const clean = (value, max = 1000) => typeof value === 'string' ? value.trim().slice(0, max) : '';
-export function createApp({ dataDir = process.env.DATA_DIR || path.join(root, 'data'), publicUrl = process.env.PUBLIC_URL || 'http://127.0.0.1:3210', owner = process.env.TAILNET_OWNER || '', browser = createBrowser(), landmarks = findLandmark, geocodePlaces = geocode } = {}) {
+export function createApp({ dataDir = process.env.DATA_DIR || path.join(root, 'data'), publicUrl = process.env.PUBLIC_URL || 'http://127.0.0.1:3210', owner = process.env.TAILNET_OWNER || '', browser = createBrowser(), landmarks = findLandmark, geocodePlaces = geocode, send, now } = {}) {
   mkdirSync(dataDir, { recursive: true, mode: 0o700 });
   const db = new DatabaseSync(path.join(dataDir, 'memory.sqlite'));
   db.exec(`PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON;
@@ -29,6 +30,7 @@ export function createApp({ dataDir = process.env.DATA_DIR || path.join(root, 'd
   `);
   const getMeta = key => db.prepare('SELECT value FROM meta WHERE key=?').get(key)?.value ?? null;
   const setMeta = (key, value) => db.prepare('INSERT INTO meta (key,value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value').run(key, String(value));
+  const reminders = createReminders({ db, getMeta, setMeta, send, now });
   // A captured photo's own position is exact: it always wins over a looked-up one.
   function rememberPlace(metadata) {
     const point = parseCoordinates(metadata?.coordinates), name = shortPlace(metadata?.location);
@@ -149,11 +151,15 @@ export function createApp({ dataDir = process.env.DATA_DIR || path.join(root, 'd
       if (req.method === 'GET' && pathname === '/api/state') {
         const photos = db.prepare('SELECT id,imported,due,interval,notes,metadata FROM photos ORDER BY imported DESC').all().map(p => ({...p, notes:JSON.parse(p.notes), metadata:JSON.parse(p.metadata), image:`/api/photos/${p.id}/image`}));
         db.prepare("UPDATE jobs SET state='failed',error='The browser did not finish the request. Try again.' WHERE state IN ('pending','running') AND created < ?").run(Date.now()-180000);
-        return json(res,200,{photos,jobs:db.prepare('SELECT id,kind,state,error,created FROM jobs ORDER BY created DESC LIMIT 8').all(),reviews:db.prepare('SELECT COUNT(*) AS total FROM reviews').get().total,publicUrl,browser:await browser.status(),places:placesStatus()});
+        return json(res,200,{photos,jobs:db.prepare('SELECT id,kind,state,error,created FROM jobs ORDER BY created DESC LIMIT 8').all(),reviews:db.prepare('SELECT COUNT(*) AS total FROM reviews').get().total,publicUrl,browser:await browser.status(),places:placesStatus(),reminders:reminders.status()});
       }
       const browserMatch = pathname.match(/^\/api\/browser(?:\/(start|stop|restart|show|hide))?$/);
       if (browserMatch && req.method === 'GET' && !browserMatch[1]) return json(res,200,await browser.status());
       if (browserMatch && req.method === 'POST' && browserMatch[1]) { await body(req); return json(res,200,await browser[browserMatch[1]]()); }
+      if (req.method === 'POST' && pathname === '/api/reminders') return json(res,200,reminders.configure(await body(req)));
+      if (req.method === 'POST' && pathname === '/api/push/subscribe') return json(res,200,reminders.subscribe(await body(req)));
+      if (req.method === 'POST' && pathname === '/api/push/unsubscribe') return json(res,200,reminders.unsubscribe((await body(req)).endpoint));
+      if (req.method === 'POST' && pathname === '/api/push/test') return json(res,200,await reminders.sendTest((await body(req)).endpoint));
       if (req.method === 'POST' && pathname === '/api/places/sync') { await body(req); syncPlaces(); return json(res,202,placesStatus()); }
       if (req.method === 'POST' && pathname === '/api/jobs') {
         const data=await body(req);
@@ -201,7 +207,7 @@ export function createApp({ dataDir = process.env.DATA_DIR || path.join(root, 'd
         if (req.method==='DELETE') {db.prepare('DELETE FROM photos WHERE id=?').run(p.id); return json(res,200,{ok:true});}
       }
       if (req.method==='GET' && pathname==='/health') return json(res,200,{ok:true});
-      const files={'/':'public/index.html','/app.js':'public/app.js','/style.css':'public/style.css','/icon.svg':'assets/icon.svg','/manifest.webmanifest':'public/manifest.webmanifest','/apple-touch-icon.png':'assets/apple-touch-icon.png','/icon-192.png':'assets/icon-192.png','/icon-512.png':'assets/icon-512.png'};
+      const files={'/':'public/index.html','/app.js':'public/app.js','/sw.js':'public/sw.js','/style.css':'public/style.css','/icon.svg':'assets/icon.svg','/manifest.webmanifest':'public/manifest.webmanifest','/apple-touch-icon.png':'assets/apple-touch-icon.png','/icon-192.png':'assets/icon-192.png','/icon-512.png':'assets/icon-512.png'};
       if (req.method==='GET' && files[pathname] && existsSync(path.join(root,files[pathname]))) {
         const mime={'.html':'text/html; charset=utf-8','.js':'text/javascript','.css':'text/css','.svg':'image/svg+xml','.png':'image/png','.webmanifest':'application/manifest+json','.json':'application/json'};
         res.setHeader('Content-Type',mime[path.extname(files[pathname])]);
@@ -211,9 +217,10 @@ export function createApp({ dataDir = process.env.DATA_DIR || path.join(root, 'd
     } catch (error) { if (!res.headersSent) json(res,error.status||500,{error:error.status?error.message:'Something went wrong on the server'}); else res.end(); if (!error.status) console.error(error); }
   });
   server.requestTimeout=30000;
-  return {server,db};
+  return {server,db,reminders};
 }
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
-  const {server}=createApp(); const port=Number(process.env.PORT||3210);
+  const {server,reminders}=createApp(); const port=Number(process.env.PORT||3210);
+  setInterval(()=>reminders.tick().catch(error=>console.error(error)),20000);
   server.listen(port,'127.0.0.1',()=>console.log(`Life Memory listening on http://127.0.0.1:${port}`));
 }

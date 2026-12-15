@@ -114,11 +114,11 @@ function parseRoute() {
   const [raw = '', id = ''] = location.hash.slice(1).split('/');
   const alias = { '': 'play', library: 'memories', connect: 'settings', setup: 'settings', edit: 'memory' };
   const name = alias[raw] ?? raw;
-  return ['play', 'session', 'memories', 'memory', 'settings'].includes(name) ? { name, id } : { name: 'play', id: '' };
+  return ['play', 'review', 'session', 'memories', 'memory', 'settings'].includes(name) ? { name, id } : { name: 'play', id: '' };
 }
 
 function updateChrome(route = parseRoute()) {
-  const tab = route.name === 'memory' ? 'memories' : route.name === 'session' ? 'play' : route.name;
+  const tab = route.name === 'memory' ? 'memories' : ['session', 'review'].includes(route.name) ? 'play' : route.name;
   document.querySelectorAll('.tabbar a').forEach(a => {
     if (a.dataset.tab === tab) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current');
   });
@@ -269,6 +269,8 @@ function renderSettings() {
       ${b?.url ? `<p class="fineprint">Currently open: <span class="mono">${esc(b.url)}</span></p>` : ''}
     </section>
 
+    ${remindersCard(standalone)}
+
     <section class="card" aria-labelledby="set-add">
       <h2 id="set-add">Add photos</h2>
       <div class="setting-row"><div><strong>Pick a photo</strong><span>Chooses one from your Google Photos library.</span></div><button class="btn btn-secondary btn-small" data-action="request" data-kind="random" ${activeJob() ? 'disabled' : ''}>Pick</button></div>
@@ -290,6 +292,7 @@ function renderSettings() {
         <li>Only you can open this app, over your private network.</li>
         <li>Nothing is sent to an AI service. Dates and places come from what Google Photos shows; the rest is yours to add.</li>
         <li>Wikipedia is asked two things: the landmark within 100 m of a photo's GPS position (only the position is sent), and where your library's place names are (only the names are sent).</li>
+        <li>Reminders travel through your phone maker’s notification service (Apple’s on iPhone), encrypted so only your phone can read them. They never include a photo or its details.</li>
         <li>Your Google sign-in stays inside the photo browser on your computer.</li>
         <li>Removing a memory here never touches the original in Google Photos.</li>
       </ul>
@@ -304,6 +307,58 @@ function renderSettings() {
       </dl>
     </section>
   </section>`;
+}
+
+// ---------- Reminders ----------
+// Notifications belong to each device: `device` is this one's push subscription, if it has one.
+const canPush = 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window;
+let worker = null, device = null;
+
+function remindersCard(standalone) {
+  const r = state?.reminders;
+  if (!r) return '';
+  const card = inner => `<section class="card" aria-labelledby="set-reminders"><h2 id="set-reminders">Reminders</h2>${inner}</section>`;
+  if (!canPush) return card(`<p class="muted">${standalone ? 'This device can’t show notifications from Life Memory.' : 'On iPhone, notifications only work from the Home Screen app. Add Life Memory to your Home Screen, open it from that icon, then come back to this page.'}</p>`);
+  if (Notification.permission === 'denied') return card('<p class="muted">Notifications are blocked for Life Memory on this device. On iPhone, allow them in <b>Settings → Notifications → Life Memory</b>, then reopen the app.</p>');
+  if (!device) return card(`<p class="muted">Get a nudge to play, even when the app is closed.</p><button class="btn btn-primary btn-block" data-action="push-on">Turn on notifications</button>`);
+  const clock = ms => new Date(ms).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+  const when = r.mode === 'off' ? 'Reminders are paused.'
+    : r.mode === 'test' ? `Next one around ${clock(r.next)}. Testing ends at ${clock(r.testUntil)}, then reminders become daily.`
+    : `Next one ${new Date(r.next).toDateString() === new Date().toDateString() ? 'today' : 'tomorrow'} at ${clock(r.next)}.`;
+  const choice = (mode, label) => `<button class="chip" data-action="reminder-mode" data-mode="${mode}" aria-pressed="${r.mode === mode}">${label}</button>`;
+  return card(`
+    <div class="chips" role="group" aria-label="How often">${choice('test', 'Every 5 min')}${choice('daily', 'Daily')}${choice('off', 'Off')}</div>
+    <div class="field"><label for="reminder-time">Daily reminder time</label><input id="reminder-time" type="time" value="${esc(r.time)}" required></div>
+    <p class="muted">${esc(when)}${r.lastSent ? ` Last sent at ${esc(clock(r.lastSent))}.` : ''}</p>
+    ${r.error ? `<p class="reminder-error" role="status">${esc(r.error)}</p>` : ''}
+    <div class="row-actions"><button class="btn btn-secondary" data-action="push-test">Send one now</button><button class="btn btn-quiet" data-action="push-off">Turn off on this device</button></div>`);
+}
+
+function showReminders(reminders) {
+  state = { ...state, reminders };
+  if (parseRoute().name === 'settings') renderSettings();
+}
+const registerDevice = async () => showReminders(await api('/api/push/subscribe', device.toJSON()));
+
+// Find this device's subscription, and tell the server again in case it lost it.
+async function loadDevice() {
+  if (!canPush) return;
+  worker = await navigator.serviceWorker.register('/sw.js');
+  device = Notification.permission === 'granted' ? await worker.pushManager.getSubscription() : null;
+  if (device) await registerDevice();
+}
+if (canPush) navigator.serviceWorker.addEventListener('message', event => {
+  if (event.data?.type === 'review' && (!session || session.done)) location.hash = 'review';
+});
+
+// A tapped reminder lands here and goes straight into a round.
+async function openReview() {
+  if (session && !session.done) { history.replaceState(null, '', '#session'); return render(); }
+  applyState(await api('/api/state'));
+  if (parseRoute().name !== 'review') return;
+  if (!photos().length) { location.replace('#play'); return; }
+  history.replaceState(null, '', '#session');
+  try { await actions.start(); } catch (error) { toast(error.message); location.replace('#play'); }
 }
 
 // ---------- Session ----------
@@ -454,17 +509,21 @@ function applyState(next, { rerender = false } = {}) {
       else if (job.state === 'failed') toast('That photo didn’t make it. You can try again.');
     }
   }
-  const snapshot = s => JSON.stringify([s?.photos, s?.jobs, s?.browser, s?.reviews, s?.places]);
+  const snapshot = s => JSON.stringify([s?.photos, s?.jobs, s?.browser, s?.reviews, s?.places, s?.reminders]);
   const changed = snapshot(previous) !== snapshot(next);
   state = next;
   const route = parseRoute();
   updateChrome(route);
-  if (rerender && changed && ['play', 'memories', 'settings'].includes(route.name) && !document.querySelector('#sheet')?.open) renderRoute(route);
+  if (rerender && changed && ['play', 'memories', 'settings'].includes(route.name) && !document.querySelector('#sheet')?.open && document.activeElement?.id !== 'reminder-time') renderRoute(route);
 }
 
 async function render() {
   const version = ++routeVersion, route = parseRoute();
   updateChrome(route);
+  if (route.name === 'review') {
+    try { await openReview(); } catch (error) { toast(error.message); location.replace('#play'); }
+    return;
+  }
   if (route.name === 'session') {
     if (!session) { location.replace('#play'); return; }
     if (session.done) renderSummary(); else renderGame();
@@ -521,6 +580,31 @@ const actions = {
     renderRoute();
     schedulePoll(1200);
   },
+  async 'push-on'() {
+    // iOS only shows its prompt when asked directly from the tap, so ask before anything else.
+    const permission = await Notification.requestPermission();
+    if (permission !== 'granted') { renderSettings(); throw new Error('Notifications were not allowed.'); }
+    worker ||= await navigator.serviceWorker.register('/sw.js');
+    await navigator.serviceWorker.ready;
+    const key = Uint8Array.from(atob(state.reminders.publicKey.replace(/-/g, '+').replace(/_/g, '/')), c => c.charCodeAt(0));
+    device = await worker.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: key });
+    await registerDevice();
+    await actions['push-test']();
+  },
+  async 'push-test'() {
+    showReminders(await api('/api/push/test', { endpoint: device.endpoint }));
+    toast('Sent. It should appear in a few seconds.');
+  },
+  async 'push-off'() {
+    const { endpoint } = device;
+    const reminders = await api('/api/push/unsubscribe', { endpoint });
+    await device.unsubscribe();
+    device = null;
+    showReminders(reminders);
+  },
+  async 'reminder-mode'(button) {
+    showReminders(await api('/api/reminders', { mode: button.dataset.mode }));
+  },
   async 'sync-places'() {
     const places = await api('/api/places/sync', {});
     state = { ...state, places };
@@ -569,8 +653,16 @@ app.addEventListener('click', async event => {
   }
 });
 
+app.addEventListener('change', async event => {
+  if (event.target.id !== 'reminder-time' || !event.target.value) return;
+  // Not re-rendered here: the iOS time wheel is still open and fires for every turn.
+  try { state = { ...state, reminders: await api('/api/reminders', { time: event.target.value }) }; } catch (error) { toast(error.message); }
+});
+app.addEventListener('focusout', event => { if (event.target.id === 'reminder-time') setTimeout(() => { if (parseRoute().name === 'settings') renderSettings(); }, 250); });
+
 window.addEventListener('hashchange', () => { render().then(() => app.focus({ preventScroll: true })); });
 document.addEventListener('visibilitychange', () => { if (!document.hidden) schedulePoll(200); });
 
 await render();
 schedulePoll();
+loadDevice().catch(() => {});
