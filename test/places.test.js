@@ -42,11 +42,11 @@ test('geocode follows Wikipedia renames and skips ambiguous names',async()=>{
 });
 test('places are read from Google Photos, positioned, and used for "Where was this?"',async t=>{
   const directory=mkdtempSync(path.join(tmpdir(),'memory-places-'));
-  const png='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/p9sAAAAASUVORK5CYII=';
+  const image = n => 'data:image/jpeg;base64,' + Buffer.from([255,216,255,n,255,217]).toString('base64');
   const photos=[['rome','Rome, Metropolitan City of Rome Capital, Italy','41.8992,12.4768'],['madurai','Madurai','9.9252,78.1198'],['cbe','Coimbatore','11.0168,76.9558']];
   let n=0,syncs=0;
   const browser={async status(){return {running:true};},
-    async capture(){const [id,location,coordinates]=photos[n++];return {source:`https://photos.google.com/photo/${id}`,image:png,metadata:{date:'2020',location,coordinates}};},
+    async capture(){const [id,location,coordinates]=photos[n++];return {source:`https://photos.google.com/photo/${id}`,image:image(n),metadata:{date:'2020',location,coordinates}};},
     async places(){syncs++;return ['Rome','Florence','Pisa','Milan','Vatican City','Madurai','Chennai','Village X'];}};
   const geocodePlaces=async names=>new Map(names.filter(x=>atlas[x]).map(x=>[x,{lat:atlas[x][0],lon:atlas[x][1]}]));
   const {server,db}=createApp({dataDir:directory,publicUrl:'http://127.0.0.1:3210',browser,landmarks:async()=>({}),geocodePlaces});

@@ -2,7 +2,7 @@
 
 Life Memory turns photos from your Google Photos library into a private recall game. This handoff is for Manoj or a developer taking over installation and maintenance.
 
-Since version 2.0 the server drives its own dedicated Chrome profile over the Chrome DevTools Protocol (CDP). There is no browser extension, pairing code, or polling. The game asks the server for a photo, and the server opens Google Photos in that profile, picks or reads a photo, and stores it.
+Since version 2.0 the server drives its own dedicated Chrome profile over the Chrome DevTools Protocol (CDP). The server fetches new photos automatically and also supports manual requests. The phone polls the game for progress.
 
 ## Current deployment
 
@@ -41,20 +41,21 @@ Nobody else should type the password: the sign-in is yours to do in that window.
 
 ## How it works
 
-1. The game posts `{kind: 'random' | 'current'}` to `/api/jobs`. Only one request runs at a time.
+1. On startup, the server starts a single background worker to fill ten unseen slots in SQLite. Manual jobs and the worker take turns using the same browser. The worker checks again every 20 seconds and starts a replacement as soon as a queued photo is played. Failures use a retry delay that grows from one to 30 minutes.
 2. `server.js` runs it immediately through `lib/browser.js`:
    - It makes sure the `LIFEMEMORY` headless output exists (`hyprctl output create headless LIFEMEMORY`; it disappears on reboot). Its position comes from `monitors.lua`.
    - If Chrome is not reachable on the DevTools port, it launches it with `hyprctl eval 'hl.exec_cmd(…, { workspace = "<the virtual monitor's active workspace> silent" })'`. The command runs through `uwsm-app`, so Chrome lives in its own systemd scope outside the service and survives service restarts. The service finds the Hyprland session by scanning `/run/user/$UID/hypr/*/.socket.sock`.
    - It keeps the window on the workspace the virtual monitor is showing, and every Hyprland change is wrapped so focus is returned to the monitor that had it before.
    - It reuses a Google Photos tab or opens one (`PUT /json/new`). Google's sign-in or "about" page means the profile is signed out, and the request fails with a "Sign in" message.
-   - It evaluates `lib/capture.js` in the tab (`Runtime.evaluate`). In `random` mode the server first reloads the library (`Page.navigate`). Capture then jumps to a random depth of the whole timeline, weighted towards older photos, and clicks a random on-screen photo thumbnail that is not already in the game (see [How random picks are chosen](#how-random-picks-are-chosen)). It then reads the visible details, downloads the image with the tab's own session, resizes it to a JPEG of at most 1600 px, and returns `{source, metadata, image}`.
-3. The server validates and stores the photo in SQLite. If the same photo is imported again, it updates the stored photo and keeps your saved notes and reviews.
+   - It evaluates `lib/capture.js` in the tab (`Runtime.evaluate`). In `random` mode the server first reloads the library (`Page.navigate`). Capture then searches the timeline for a random month and clicks a new photo thumbnail (see [How random picks are chosen](#how-random-picks-are-chosen)). It then reads the visible details, downloads the image with the tab's own session, resizes it to a JPEG of at most 1600 px, and returns `{source, metadata, image}`.
+3. The server validates and stores the photo in SQLite. Random captures reject saved media IDs and identical image bytes. An explicit reimport or refresh updates the stored photo and keeps the notes and review history.
 
 Files:
 
 - `server.js`: HTTP endpoints, owner checks, request runner, SQLite storage, static files.
 - `lib/browser.js`: launching, stopping, and inspecting the dedicated Chrome; the minimal CDP client (Node's built-in `WebSocket`).
 - `lib/capture.js`: Google Photos DOM selectors, metadata extraction, in-tab download and resize. It is serialized into the page, so it must stay self-contained.
+- `lib/buffer.js` and `lib/session.js` manage the refill worker, photo preferences and session selection.
 - `lib/questions.js`: detail fields, choosing each photo's round (`buildRound`: priority occasion → place → people → food → year, rotating by review count; wrong options drawn from other photos with look-alikes removed, or nearby years), the reveal's `facts`, and review intervals.
 - `public/`: the phone-first web app.
 - `test/`: API tests (with a fake browser), capture fixtures, question/review checks.
@@ -63,7 +64,8 @@ API used by the app (all JSON; non-GET requests need `X-Memory-Client: 1`):
 
 | Endpoint | Purpose |
 |---|---|
-| `GET /api/state` | Photos, recent requests, review count, and `browser` status `{running, signedIn, url, error}` |
+| `GET /api/state` | Photos, upcoming `sessionIds`, saved `practiceIds`, `buffer` status, recent requests, review count and browser status |
+| `POST /api/photos/:id/play` | Open a round with `{}`. Records the showing and frees one queued slot. Reading a memory with GET has no such effect |
 | `POST /api/jobs` | Request a photo: `{kind: 'random'}`, `{kind: 'current'}` (the photo open in the browser), or `{kind: 'refresh', id}` (re-read a stored memory's details, keeping notes) |
 | `GET /api/browser` | Browser status |
 | `POST /api/browser/start` · `/stop` · `/restart` | Control the dedicated Chrome |
@@ -80,13 +82,11 @@ API used by the app (all JSON; non-GET requests need `X-Memory-Client: 1`):
 
 ## How random picks are chosen
 
-This is a memory game, so older photos matter most. The Google Photos library is one virtualised, newest-first timeline whose scroll height spans the whole library: in December 2026 it was about 3.8 million px, back to 2009. A random pick:
+The Google Photos timeline is virtualized. A busy year can fill most of its scroll height. To give each month a chance, the picker reads dates from the thumbnail labels on the first and last screens, then targets a random month within that span. It prefers years outside the queue and recent memories. Up to eight jumps narrow the search using the dates actually shown at each position. When a month is empty, the picker tries a nearby sampled month. Missing dates or exhausted candidates allow random jumps anywhere. A short grid uses the months visible in that grid.
 
-1. Reloads the library page. Returning from the photo viewer makes Google scroll back to the last viewed photo some time later, which kept picks clustered.
-2. Chooses a depth `minDepth + (1 − minDepth) · √u`, with `u` uniform and `minDepth` 0.03. The likelihood rises linearly with depth, and the newest 3% of the library is never picked at random. Depth is by photo count, not time, so busy years get proportionally more picks.
-3. Jumps there and re-applies the jump if Google moves the grid. It then picks among the on-screen thumbnails labelled "Photo" (videos are skipped) whose media ID is not already in the game, trying up to five depths.
+Random picks skip videos and known media IDs. The server rejects identical image bytes even under a different ID. For an automatic pick from a recent day, a likely screenshot, or a photo without a place, people, album or description, the worker tries one alternative and keeps the stronger candidate. No pixels are sent to a classification service.
 
-Change the weighting in `lib/capture.js` (`minDepth` and the `√u`) or pass `{ minDepth }` through `browser.capture`. A random pick takes about 7–17 seconds because of the reload. **Import the open photo** (`current`) is unchanged and still imports whatever photo the window shows.
+`photos.buffered` marks a reserved photo until a round opens it. `photos.lastShown` captures skips as well as ratings. Existing databases start with their last review times. The longest-waiting pick starts a session, then the game spreads the remaining picks across years and months. The next session can start immediately from the other five. A partial queue plays a shorter session. Saved practice uses due memories first and avoids recent showings. The worker pauses on **Turn off** or **Show on computer**, resumes on **Turn on**, **Restart browser** or **Hide**, and runs independently of reminder settings.
 
 ## Why a virtual monitor
 
@@ -134,7 +134,7 @@ npm test
 npm start          # http://127.0.0.1:3210
 ```
 
-Do not start a second server on port 3210 while the service runs. For a scratch instance with throwaway data, use `DATA_DIR=/some/tmp/dir PORT=3299 node server.js`. That instance still drives the same Chrome profile on port 9223; set `BROWSER_DEBUG_PORT` and `BROWSER_PROFILE` to use a separate one.
+Do not start a second server on port 3210 while the service runs. For a scratch instance with throwaway data, use `DATA_DIR=/some/tmp/dir PORT=3299 node server.js`. A scratch server also begins refilling on startup. Set `BROWSER_DEBUG_PORT` and `BROWSER_PROFILE` to separate values before starting it to keep it away from the live Chrome profile. Automated tests inject a fake browser.
 
 Environment variables: `PORT` (3210), `PUBLIC_URL`, `TAILNET_OWNER`, `DATA_DIR` (`data/`), `BROWSER_DEBUG_PORT` (9223), `BROWSER_PROFILE` (`~/.local/share/life-memory/chrome-profile`), `BROWSER_OUTPUT` (`LIFEMEMORY`), `CHROME_BIN` (`google-chrome-stable`).
 

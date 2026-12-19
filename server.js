@@ -8,12 +8,14 @@ import { normalizeMetadata, questions, buildRound, facts, nextReview } from './l
 import { createBrowser } from './lib/browser.js';
 import { findLandmark, parseCoordinates } from './lib/landmark.js';
 import { createReminders } from './lib/reminders.js';
+import { createBuffer, pickForBuffer } from './lib/buffer.js';
+import { BUFFER_SIZE, pickSession } from './lib/session.js';
 import { geocode, placeKey, shortPlace, rankPlaces } from './lib/places.js';
 
 const root = path.dirname(fileURLToPath(import.meta.url));
 const fail = (status, message) => { throw Object.assign(new Error(message), { status }); };
 const clean = (value, max = 1000) => typeof value === 'string' ? value.trim().slice(0, max) : '';
-export function createApp({ dataDir = process.env.DATA_DIR || path.join(root, 'data'), publicUrl = process.env.PUBLIC_URL || 'http://127.0.0.1:3210', owner = process.env.TAILNET_OWNER || '', browser = createBrowser(), landmarks = findLandmark, geocodePlaces = geocode, send, now } = {}) {
+export function createApp({ dataDir = process.env.DATA_DIR || path.join(root, 'data'), publicUrl = process.env.PUBLIC_URL || 'http://127.0.0.1:3210', owner = process.env.TAILNET_OWNER || '', browser = createBrowser(), landmarks = findLandmark, geocodePlaces = geocode, send, now = Date.now } = {}) {
   mkdirSync(dataDir, { recursive: true, mode: 0o700 });
   const db = new DatabaseSync(path.join(dataDir, 'memory.sqlite'));
   db.exec(`PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON;
@@ -28,6 +30,15 @@ export function createApp({ dataDir = process.env.DATA_DIR || path.join(root, 'd
     -- Extension pairing was replaced by the server-controlled browser.
     DROP TABLE IF EXISTS devices; DROP TABLE IF EXISTS pairing;
   `);
+  // Seeing a photo (including a skip) is separate from rating it. Seed older
+  // libraries from their review history without changing any review schedules.
+  if (!db.prepare('PRAGMA table_info(photos)').all().some(c => c.name === 'lastShown')) {
+    db.exec(`BEGIN;
+      ALTER TABLE photos ADD COLUMN lastShown INTEGER NOT NULL DEFAULT 0;
+      ALTER TABLE photos ADD COLUMN buffered INTEGER NOT NULL DEFAULT 0;
+      UPDATE photos SET lastShown = COALESCE((SELECT MAX(created) FROM reviews WHERE photo=photos.id), 0);
+      COMMIT;`);
+  }
   const getMeta = key => db.prepare('SELECT value FROM meta WHERE key=?').get(key)?.value ?? null;
   const setMeta = (key, value) => db.prepare('INSERT INTO meta (key,value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value').run(key, String(value));
   const reminders = createReminders({ db, getMeta, setMeta, send, now });
@@ -88,7 +99,7 @@ export function createApp({ dataDir = process.env.DATA_DIR || path.join(root, 'd
     for await (const chunk of req) { length += chunk.length; if (length > 12 * 1024 * 1024) fail(413, 'Photo too large (maximum 8 MB)'); chunks.push(chunk); }
     try { const value = JSON.parse(Buffer.concat(chunks)); if (!value || typeof value !== 'object' || Array.isArray(value)) fail(400, 'Expected an object'); return value; } catch { fail(400, 'Invalid JSON'); }
   }
-  function importPhoto(data) {
+  function importPhoto(data, kind) {
     const source = clean(data.source, 2000);
     let url; try { url = new URL(source); } catch { fail(400, 'Invalid photo source'); }
     if (url.origin !== 'https://photos.google.com' || !/\/photo\/[^/]+/.test(url.pathname)) fail(400, 'Open an individual Google Photos photo first');
@@ -100,34 +111,75 @@ export function createApp({ dataDir = process.env.DATA_DIR || path.join(root, 'd
     if (!valid) fail(400, 'Image content does not match its type');
     // Use the media id across different account/album routes to deduplicate.
     const canonical = `https://photos.google.com/photo/${url.pathname.split('/photo/')[1].split('/')[0]}`;
-    const existing = db.prepare('SELECT id FROM photos WHERE source=?').get(canonical);
+    const existing = db.prepare('SELECT id,buffered FROM photos WHERE source=?').get(canonical);
+    if ((kind === 'random' || kind === 'buffer') && (existing || db.prepare('SELECT 1 FROM photos WHERE length(image)=? AND image=? LIMIT 1').get(image.length,image))) {
+      throw Object.assign(new Error('This photo is already in your memories. Try another pick.'), { duplicate: true });
+    }
     const id = existing?.id || randomUUID();
     const metadata = JSON.stringify(normalizeMetadata(data.metadata));
-    if (existing) db.prepare('UPDATE photos SET image=?,mime=?,metadata=? WHERE id=?').run(image, `image/${match[1]}`, metadata, id);
-    else db.prepare('INSERT INTO photos (id,source,image,mime,metadata,imported) VALUES (?,?,?,?,?,?)').run(id,canonical,image,`image/${match[1]}`,metadata,Date.now());
+    if (existing) {
+      // Explicitly importing a queued photo should put it in Memories immediately.
+      const buffered = kind === 'current' ? 0 : existing.buffered;
+      db.prepare('UPDATE photos SET image=?,mime=?,metadata=?,buffered=? WHERE id=?').run(image, `image/${match[1]}`, metadata, buffered, id);
+      if (existing.buffered && !buffered) buffer.refill();
+    } else db.prepare('INSERT INTO photos (id,source,image,mime,metadata,imported,buffered) VALUES (?,?,?,?,?,?,?)').run(id,canonical,image,`image/${match[1]}`,metadata,now(),Number(kind === 'buffer'));
     return { id, duplicate: !!existing };
   }
-  // The server performs photo requests itself through the dedicated browser, one at a time.
+  // Target years outside the queue and the four most recent memories.
+  // Limit duplicate retries even if Google keeps returning the same photo.
+  async function captureNew(kind) {
+    const recent = db.prepare(`SELECT json_extract(metadata,'$.date') AS date FROM photos
+      ORDER BY buffered DESC, MAX(imported,lastShown) DESC LIMIT ?`).all(BUFFER_SIZE + 4).map(p => p.date);
+    const recentYears = recent.map(d => Number(d?.match(/\b(?:19|20)\d{2}\b/)?.[0])).filter(Boolean);
+    const exclude = db.prepare('SELECT source FROM photos').all().map(p => p.source.split('/photo/')[1]);
+    async function capture() {
+      const photo = await exclusive(() => {
+        if (kind === 'buffer' && getMeta('browserPaused') === '1') throw new Error('Refills paused');
+        return browser.capture('random', { exclude: [...exclude], recentYears });
+      });
+      const mediaId = photo.source?.split('/photo/')[1];
+      if (mediaId) exclude.push(mediaId);
+      return photo;
+    }
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const photo = kind === 'buffer' && !attempt ? await pickForBuffer(capture, recent) : await capture();
+      try { return await saveCapture(photo, kind); }
+      catch (error) { if (!error.duplicate || attempt === 2) throw error; }
+    }
+  }
+  async function saveCapture(photo, kind) {
+    // Name a landmark within 100 m of where it was taken (Wikipedia).
+    if (photo?.metadata && typeof photo.metadata === 'object') Object.assign(photo.metadata, await landmarks(photo.metadata.coordinates));
+    const result = importPhoto(photo, kind);
+    rememberPlace(normalizeMetadata(photo.metadata));
+    if (placesDue() && getMeta('browserPaused') !== '1') syncPlaces();
+    return result;
+  }
+
+  const buffer = createBuffer({
+    now,
+    count: () => db.prepare('SELECT COUNT(*) AS n FROM photos WHERE buffered=1').get().n,
+    paused: () => getMeta('browserPaused') === '1',
+    add: () => captureNew('buffer')
+  });
+
+  // Manual requests share the browser queue but keep their own progress and errors.
   async function runJob(id, kind, photoId) {
-    db.prepare("UPDATE jobs SET state='running',claimed=? WHERE id=?").run(Date.now(), id);
+    db.prepare("UPDATE jobs SET state='running',claimed=? WHERE id=?").run(now(), id);
     try {
-      // Skip photos already in the game when picking at random.
-      let photo;
-      if (kind === 'refresh') {
-        // Re-read a stored memory's details from Google Photos; saved notes are kept by importPhoto.
-        const stored = db.prepare('SELECT source FROM photos WHERE id=?').get(photoId);
-        if (!stored) throw new Error('That memory no longer exists');
-        photo = await exclusive(() => browser.capture('current', { url: stored.source }));
+      let result;
+      if (kind === 'random') {
+        result = await captureNew(kind);
       } else {
-        const exclude = db.prepare('SELECT source FROM photos').all().map(p => p.source.split('/photo/')[1]);
-        photo = await exclusive(() => browser.capture(kind, { exclude }));
+        const options = {};
+        if (kind === 'refresh') {
+          const stored = db.prepare('SELECT source FROM photos WHERE id=?').get(photoId);
+          if (!stored) throw new Error('That memory no longer exists');
+          options.url = stored.source;
+        }
+        result = await saveCapture(await exclusive(() => browser.capture('current', options)), kind);
       }
-      // Name a landmark within 100 m of where it was taken (Wikipedia); blank when none or offline.
-      if (photo?.metadata && typeof photo.metadata === 'object') Object.assign(photo.metadata, await landmarks(photo.metadata.coordinates));
-      const result = importPhoto(photo);
-      rememberPlace(normalizeMetadata(photo.metadata));
       db.prepare("UPDATE jobs SET state='done',result=?,error='' WHERE id=?").run(JSON.stringify(result), id);
-      if (placesDue()) syncPlaces();
     } catch (error) {
       db.prepare("UPDATE jobs SET state='failed',error=? WHERE id=?").run(clean(error.message, 500) || 'Photo request failed', id);
     }
@@ -149,13 +201,32 @@ export function createApp({ dataDir = process.env.DATA_DIR || path.join(root, 'd
       if (owner && login !== owner && !localAdmin) fail(403, 'This game is private to its Tailnet owner');
       if (req.method !== 'GET' && req.headers['x-memory-client'] !== '1') fail(403, 'Missing client header');
       if (req.method === 'GET' && pathname === '/api/state') {
-        const photos = db.prepare('SELECT id,imported,due,interval,notes,metadata FROM photos ORDER BY imported DESC').all().map(p => ({...p, notes:JSON.parse(p.notes), metadata:JSON.parse(p.metadata), image:`/api/photos/${p.id}/image`}));
-        db.prepare("UPDATE jobs SET state='failed',error='The browser did not finish the request. Try again.' WHERE state IN ('pending','running') AND created < ?").run(Date.now()-180000);
-        return json(res,200,{photos,jobs:db.prepare('SELECT id,kind,state,error,created FROM jobs ORDER BY created DESC LIMIT 8').all(),reviews:db.prepare('SELECT COUNT(*) AS total FROM reviews').get().total,publicUrl,browser:await browser.status(),places:placesStatus(),reminders:reminders.status()});
+        const photos = db.prepare(`SELECT id,imported,due,interval,notes,json_remove(metadata,'$.rawDetails') AS metadata,lastShown,buffered
+          FROM photos ORDER BY imported DESC`).all().map(p => ({...p, notes:JSON.parse(p.notes), metadata:JSON.parse(p.metadata), image:`/api/photos/${p.id}/image`}));
+        db.prepare("UPDATE jobs SET state='failed',error='The browser did not finish the request. Try again.' WHERE state IN ('pending','running') AND created < ?").run(now()-180000);
+        const upcoming = buffer.status();
+        const practiceIds = pickSession(photos.filter(p => !p.buffered), { now: now() });
+        return json(res, 200, {
+          photos, buffer: upcoming, practiceIds,
+          sessionIds: upcoming.ready ? pickSession(photos, { now: now() }) : practiceIds,
+          jobs: db.prepare('SELECT id,kind,state,error,created FROM jobs ORDER BY created DESC LIMIT 8').all(),
+          reviews: db.prepare('SELECT COUNT(*) AS total FROM reviews').get().total,
+          publicUrl, browser: await browser.status(), places: placesStatus(), reminders: reminders.status()
+        });
       }
       const browserMatch = pathname.match(/^\/api\/browser(?:\/(start|stop|restart|show|hide))?$/);
       if (browserMatch && req.method === 'GET' && !browserMatch[1]) return json(res,200,await browser.status());
-      if (browserMatch && req.method === 'POST' && browserMatch[1]) { await body(req); return json(res,200,await browser[browserMatch[1]]()); }
+      if (browserMatch && req.method === 'POST' && browserMatch[1]) {
+        await body(req);
+        const op = browserMatch[1];
+        if (op === 'stop' || op === 'show') setMeta('browserPaused', '1');
+        const status = await browser[op]();
+        if (op === 'start' || op === 'restart' || op === 'hide') {
+          setMeta('browserPaused', '0');
+          if (autoRefill) buffer.refill({retry:true});
+        }
+        return json(res,200,status);
+      }
       if (req.method === 'POST' && pathname === '/api/reminders') return json(res,200,reminders.configure(await body(req)));
       if (req.method === 'POST' && pathname === '/api/push/subscribe') return json(res,200,reminders.subscribe(await body(req)));
       if (req.method === 'POST' && pathname === '/api/push/unsubscribe') return json(res,200,reminders.unsubscribe((await body(req)).endpoint));
@@ -165,17 +236,25 @@ export function createApp({ dataDir = process.env.DATA_DIR || path.join(root, 'd
         const data=await body(req);
         if (!['current','random','refresh'].includes(data.kind)) fail(400,'Unknown photo request');
         if (data.kind==='refresh' && !db.prepare('SELECT id FROM photos WHERE id=?').get(clean(data.id,100))) fail(404,'Photo not found');
-        if (db.prepare("SELECT id FROM jobs WHERE state IN ('pending','running') AND created>?").get(Date.now()-180000)) fail(409,'A photo is already on its way');
-        const id=randomUUID(); db.prepare("INSERT INTO jobs (id,kind,state,created) VALUES (?,?,'pending',?)").run(id,data.kind,Date.now());
+        if (db.prepare("SELECT 1 FROM jobs WHERE state IN ('pending','running') AND created>?").get(now()-180000)) fail(409,'A photo is already on its way');
+        const id=randomUUID(); db.prepare("INSERT INTO jobs (id,kind,state,created) VALUES (?,?,'pending',?)").run(id,data.kind,now());
         runJob(id,data.kind,clean(data.id,100));
         return json(res,202,{id});
       }
-      const photoMatch=pathname.match(/^\/api\/photos\/([\w-]+)(?:\/(image|notes|review))?$/);
+      const photoMatch=pathname.match(/^\/api\/photos\/([\w-]+)(?:\/(image|notes|review|play))?$/);
       if (photoMatch) {
         const p=db.prepare('SELECT * FROM photos WHERE id=?').get(photoMatch[1]);
         if (!p) fail(404,'Photo not found');
         if (req.method==='GET' && photoMatch[2]==='image') { res.writeHead(200,{'Content-Type':p.mime}); res.end(p.image); return; }
-        if (req.method==='GET' && !photoMatch[2]) {
+        const playing = req.method==='POST' && photoMatch[2]==='play';
+        if (playing || (req.method==='GET' && !photoMatch[2])) {
+          if (playing) {
+            await body(req);
+            p.lastShown = now();
+            db.prepare('UPDATE photos SET lastShown=?,buffered=0 WHERE id=?').run(p.lastShown,p.id);
+            if (p.buffered) buffer.refill();
+            p.buffered = 0;
+          }
           const metadata=JSON.parse(p.metadata), notes=JSON.parse(p.notes), list=questions(metadata,notes);
           const round=db.prepare('SELECT COUNT(*) AS n FROM reviews WHERE photo=?').get(p.id).n;
           // Wrong options come from the user's other photos (their saved notes win over Google's details).
@@ -199,12 +278,17 @@ export function createApp({ dataDir = process.env.DATA_DIR || path.join(root, 'd
         }
         if (req.method==='POST' && photoMatch[2]==='review') {
           const {rating}=await body(req); if (!['again','hard','easy'].includes(rating)) fail(400,'Unknown rating');
-          const next=nextReview(rating,p.interval);
-          db.prepare('UPDATE photos SET due=?,interval=? WHERE id=?').run(next.due,next.interval,p.id);
-          db.prepare('INSERT INTO reviews VALUES (?,?,?,?)').run(randomUUID(),p.id,rating,Date.now());
+          const at = now(), next=nextReview(rating,p.interval,at);
+          db.prepare('UPDATE photos SET due=?,interval=?,lastShown=?,buffered=0 WHERE id=?').run(next.due,next.interval,at,p.id);
+          db.prepare('INSERT INTO reviews VALUES (?,?,?,?)').run(randomUUID(),p.id,rating,at);
+          if (p.buffered) buffer.refill();
           return json(res,200,next);
         }
-        if (req.method==='DELETE') {db.prepare('DELETE FROM photos WHERE id=?').run(p.id); return json(res,200,{ok:true});}
+        if (req.method==='DELETE') {
+          db.prepare('DELETE FROM photos WHERE id=?').run(p.id);
+          if (p.buffered) buffer.refill();
+          return json(res,200,{ok:true});
+        }
       }
       if (req.method==='GET' && pathname==='/health') return json(res,200,{ok:true});
       const files={'/':'public/index.html','/app.js':'public/app.js','/sw.js':'public/sw.js','/style.css':'public/style.css','/icon.svg':'assets/icon.svg','/manifest.webmanifest':'public/manifest.webmanifest','/apple-touch-icon.png':'assets/apple-touch-icon.png','/icon-192.png':'assets/icon-192.png','/icon-512.png':'assets/icon-512.png'};
@@ -217,10 +301,21 @@ export function createApp({ dataDir = process.env.DATA_DIR || path.join(root, 'd
     } catch (error) { if (!res.headersSent) json(res,error.status||500,{error:error.status?error.message:'Something went wrong on the server'}); else res.end(); if (!error.status) console.error(error); }
   });
   server.requestTimeout=30000;
-  return {server,db,reminders};
+  let autoRefill = false;
+  function startBuffer() {
+    autoRefill = true;
+    return buffer.refill();
+  }
+  return {server,db,reminders,buffer,startBuffer};
 }
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
-  const {server,reminders}=createApp(); const port=Number(process.env.PORT||3210);
-  setInterval(()=>reminders.tick().catch(error=>console.error(error)),20000);
-  server.listen(port,'127.0.0.1',()=>console.log(`Life Memory listening on http://127.0.0.1:${port}`));
+  const {server,reminders,buffer,startBuffer}=createApp(); const port=Number(process.env.PORT||3210);
+  setInterval(()=>{
+    buffer.refill();
+    reminders.tick().catch(error=>console.error(error));
+  },20000);
+  server.listen(port,'127.0.0.1',()=>{
+    console.log(`Life Memory listening on http://127.0.0.1:${port}`);
+    startBuffer();
+  });
 }

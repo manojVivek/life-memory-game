@@ -23,17 +23,17 @@ test('requests are signed, and only real push services are contacted',async()=>{
   assert.equal((await sendPush(good,{},keys,{fetch:async()=>{throw new Error('offline');}})).ok,false);
 });
 function setup(start) {
-  const db=new DatabaseSync(':memory:');db.exec('CREATE TABLE photos (due INTEGER)');db.exec('INSERT INTO photos VALUES (0),(0)');
+  const db=new DatabaseSync(':memory:');db.exec('CREATE TABLE photos (buffered INTEGER)');db.exec('INSERT INTO photos VALUES (1),(1),(0)');
   const meta=new Map(),sent=[];const clock={t:start.getTime(),result:{ok:true}};
   const r=createReminders({db,getMeta:k=>meta.get(k)??null,setMeta:(k,v)=>meta.set(k,String(v)),now:()=>clock.t,send:async(d,m)=>{sent.push(m);return clock.result;}});
-  return {r,sent,clock};
+  return {r,sent,clock,db};
 }
 test('the first device gets five-minute tests, which end as a daily reminder',async()=>{
   const {r,sent,clock}=setup(new Date(2026,11,15,20,30));
   await r.tick();assert.equal(sent.length,0);
   assert.equal(r.subscribe(device()).mode,'test');
   await r.tick();assert.equal(sent.length,0);
-  clock.t+=TEST_EVERY;await r.tick();await r.tick();assert.equal(sent.length,1);assert.match(sent[0].body,/2 memories are waiting/);
+  clock.t+=TEST_EVERY;await r.tick();await r.tick();assert.equal(sent.length,1);assert.match(sent[0].body,/2 new memories are waiting/);
   clock.t+=TEST_EVERY;await r.tick();assert.equal(sent.length,2);assert.notEqual(sent[0].tag,sent[1].tag);
   clock.t+=TEST_FOR;await r.tick();assert.equal(r.status().mode,'daily');await r.tick();assert.equal(sent.length,2);
   assert.equal(r.status().next,new Date(2026,11,16,20,0).getTime());
@@ -48,4 +48,17 @@ test('daily reminders are sent once, retry when offline, and stop for removed de
   clock.t=new Date(2026,11,17,20,0).getTime();clock.result={ok:false,gone:true,error:'gone'};await r.tick();assert.equal(r.status().devices,0);
   assert.throws(()=>r.configure({mode:'hourly'}));assert.throws(()=>r.configure({time:'25:00'}));
   await assert.rejects(r.sendTest('https://web.push.apple.com/a'),/Turn on notifications/);
+});
+
+test('reminders count only the next five queued memories and offer practice when empty', async () => {
+  const {r, sent, db} = setup(new Date(2026,11,19,19,0));
+  const phone = device();
+  r.subscribe(phone);
+  db.exec('INSERT INTO photos VALUES (1),(1),(1),(1),(1),(1),(1),(1)');
+  await r.sendTest(phone.endpoint);
+  assert.match(sent[0].body, /5 new memories/);
+  db.exec('UPDATE photos SET buffered=0');
+  await r.sendTest(phone.endpoint);
+  assert.match(sent[1].body, /saved memories/);
+  db.close();
 });

@@ -12,10 +12,9 @@ const icon = {
 };
 
 const SHORT = { date: 'When', location: 'Where', event: 'Occasion', people: 'Who', dish: 'Food', description: 'Story' };
-const SESSION_SIZE = 5;
 
 let state = null;
-let session = null;      // { ids, index, results, returnTo, done }
+let session = null;      // { ids, index, results, returnTo, done, more }
 let current = null;      // photo being recalled, with questions[]
 let questionIndex = 0;
 let revealed = false;
@@ -85,15 +84,10 @@ function greeting() {
   const hour = new Date().getHours();
   return hour < 5 ? 'Good evening' : hour < 12 ? 'Good morning' : hour < 18 ? 'Good afternoon' : 'Good evening';
 }
-function shuffle(list) {
-  const out = [...list];
-  for (let i = out.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [out[i], out[j]] = [out[j], out[i]]; }
-  return out;
-}
 
-const photos = () => state?.photos ?? [];
+// Upcoming picks stay out of Memories until they have been played.
+const savedPhotos = () => state.photos.filter(p => !p.buffered);
 const jobs = () => state?.jobs ?? [];
-const due = () => photos().filter(p => p.due <= Date.now());
 const isActive = job => job && (job.state === 'pending' || job.state === 'running');
 const activeJob = () => jobs().find(isActive) || null;
 const photoTitle = p => p.notes?.location || p.metadata?.location || 'A moment to remember';
@@ -150,37 +144,43 @@ function addPhotoButton(cls = 'btn-secondary') {
   return `<button class="btn ${cls}" data-action="request" data-kind="random" ${activeJob() ? 'disabled' : ''}>${icon.plus}<span>Pick a photo</span></button>`;
 }
 
+function bufferText() {
+  const { ready, size, paused, filling, error } = state.buffer;
+  const detail = paused ? 'Refills paused' : error ? 'Check Settings' : filling ? 'Finding more…' : '';
+  return `${ready} of ${size} ready${detail ? ' · ' + detail : ''}`;
+}
+
 // ---------- Play ----------
 function renderPlay() {
-  const count = photos().length, ready = due().length;
-  if (!count) {
+  const count = savedPhotos().length, ready = state.buffer.ready;
+  if (!state.photos.length) {
     app.innerHTML = `<section class="screen">
       <div class="welcome">
         <div class="welcome-art" aria-hidden="true">${icon.spark}</div>
         <p class="eyebrow">Welcome</p>
         <h1>Your story starts with a photo.</h1>
-        <p class="lead">Bring in a photo from your Google Photos, add the details only you know, and come back to remember them.</p>
+        <p class="lead">${state.buffer.filling ? 'Finding your first photos in Google Photos…' : 'Connect Google Photos to get a fresh selection of memories each time you play.'}</p>
         <div class="stack-actions">${addPhotoButton('btn-primary btn-large')}</div>
       </div>
       ${jobHtml()}${attentionHtml()}
     </section>`;
     return;
   }
-  const cover = (due()[0] || photos()[0]);
-  const sessionCount = Math.min(SESSION_SIZE, ready || count);
+  const cover = state.photos.find(p => p.id === state.sessionIds[0]);
+  const sessionCount = state.sessionIds.length;
   app.innerHTML = `<section class="screen">
     <p class="eyebrow">${greeting()}</p>
     <article class="today">
-      <div class="today-photo"><img src="${esc(cover.image)}" alt="One of your memories"><span class="pill">${ready ? `${plural(ready, 'memory', 'memories')} ready` : 'All caught up'}</span></div>
+      <div class="today-photo"><img src="${esc(cover.image)}" alt="One of your memories"><span class="pill">${esc(bufferText())}</span></div>
       <div class="today-copy">
-        <h1>${ready ? 'A few quiet minutes with your memories.' : 'Nothing is due — practice anytime.'}</h1>
-        <p class="lead">${ready ? `${plural(sessionCount, 'photo')}. Look closely, recall a detail, then see how you did.` : `Revisit ${plural(sessionCount, 'photo')} just for the pleasure of it.`}</p>
-        <button class="btn btn-primary btn-large btn-block" data-action="start">${ready ? 'Start today’s session' : 'Practice your memories'}</button>
+        <h1>${ready ? 'A few quiet minutes with your memories.' : 'No new photos ready yet.'}</h1>
+        <p class="lead">${ready ? `${plural(sessionCount, 'new photo')}. Look closely, recall a detail, then see how you did.` : `You can still revisit ${plural(sessionCount, 'saved photo')}.`}</p>
+        <button class="btn btn-primary btn-large btn-block" data-action="start" data-practice="${!ready}">${ready ? 'Start today’s session' : 'Practice saved memories'}</button>
       </div>
     </article>
     <section class="stats" aria-label="Your progress">
       <div class="stat"><strong>${count}</strong><span>${count === 1 ? 'memory' : 'memories'}</span></div>
-      <div class="stat"><strong>${ready}</strong><span>ready today</span></div>
+      <div class="stat"><strong>${ready}</strong><span>new ${ready === 1 ? 'photo' : 'photos'}</span></div>
       <div class="stat"><strong>${Number(state.reviews) || 0}</strong><span>revisited</span></div>
     </section>
     <section class="card add-card">
@@ -193,18 +193,19 @@ function renderPlay() {
 
 // ---------- Memories ----------
 function renderMemories() {
-  const list = photos();
+  const list = savedPhotos();
   app.innerHTML = `<section class="screen">
     <div class="screen-head">
       <div><h1>Memories</h1><p class="muted">${list.length ? `${plural(list.length, 'photo')} · tap one to add the details only you know` : 'Your own little time capsule'}</p></div>
       ${list.length ? addPhotoButton('btn-secondary btn-small') : ''}
     </div>
+    ${state.practiceIds?.length ? '<button class="btn btn-secondary btn-block" data-action="start" data-practice="true">Practice saved memories</button>' : ''}
     ${jobHtml()}${attentionHtml()}
     ${list.length ? `<ul class="grid">${list.map((p, i) => `<li><a class="memory" href="#memory/${esc(p.id)}">
         <span class="memory-photo"><img src="${esc(p.image)}" alt="Memory ${i + 1}: ${esc(photoTitle(p))}" loading="lazy">${p.due <= Date.now() ? '<span class="pill">Ready</span>' : ''}</span>
         <span class="memory-title">${esc(photoTitle(p))}</span>
         <span class="memory-date">${esc(photoDate(p) || 'Add a date')}</span>
-      </a></li>`).join('')}</ul>` : `<div class="empty"><div class="welcome-art" aria-hidden="true">${icon.spark}</div><h2>No memories yet</h2><p class="muted">Pick a photo from your Google Photos to begin.</p>${addPhotoButton('btn-primary')}</div>`}
+      </a></li>`).join('')}</ul>` : `<div class="empty"><div class="welcome-art" aria-hidden="true">${icon.spark}</div><h2>No memories yet</h2><p class="muted">Photos appear here as you play. You can also add a photo yourself.</p>${addPhotoButton('btn-primary')}</div>`}
   </section>`;
 }
 
@@ -260,7 +261,8 @@ function renderSettings() {
       <h2 id="set-connection">Google Photos connection</h2>
       <div class="status status-${c.level}" role="status"><i class="status-dot" aria-hidden="true"></i><div><strong>${esc(c.title)}</strong><span>${esc(c.detail)}</span></div></div>
       ${b && running && b.signedIn === false ? `<div class="callout"><strong>Sign in once on your computer</strong><ol><li>Be at the computer that runs Life Memory.</li><li>Tap <b>Show on computer</b> below. The photo browser appears on that computer’s screen.</li><li>Sign in to Google Photos in that window, then tap <b>Hide</b>.</li></ol><p>You only need to do this once. This page updates by itself when it’s done.</p></div>` : ''}
-      <p class="muted">Life Memory keeps its own Chrome window on your computer, out of sight, and uses it to fetch photos from your Google Photos library. It turns on by itself when you ask for a photo.</p>
+      <p class="muted">Life Memory uses a separate Chrome window on your computer to keep ${state.buffer.size} new photos ready. Each time you play a photo, it picks another from Google Photos. Turn off the photo browser to pause refills.</p>
+      <p class="muted">${esc(state.buffer.paused && running ? 'Hide the photo browser to resume refills.' : state.buffer.error || bufferText())}</p>
       <div class="row-actions">
         ${running
           ? `<button class="btn btn-secondary" data-action="browser" data-op="show">Show on computer</button><button class="btn btn-quiet" data-action="browser" data-op="hide">Hide</button><button class="btn btn-secondary" data-action="browser" data-op="restart">Restart browser</button><button class="btn btn-quiet" data-action="browser" data-op="stop">Turn off</button>`
@@ -301,7 +303,7 @@ function renderSettings() {
     <section class="card" aria-labelledby="set-about">
       <h2 id="set-about">About</h2>
       <dl class="facts">
-        <div><dt>Memories</dt><dd>${photos().length}</dd></div>
+        <div><dt>Memories</dt><dd>${savedPhotos().length}</dd></div>
         <div><dt>Times revisited</dt><dd>${Number(state?.reviews) || 0}</dd></div>
         ${state?.publicUrl ? `<div><dt>App address</dt><dd class="mono">${esc(state.publicUrl)}</dd></div>` : ''}
       </dl>
@@ -356,9 +358,9 @@ async function openReview() {
   if (session && !session.done) { history.replaceState(null, '', '#session'); return render(); }
   applyState(await api('/api/state'));
   if (parseRoute().name !== 'review') return;
-  if (!photos().length) { location.replace('#play'); return; }
+  if (!state.buffer.ready) { location.replace('#play'); return; }
   history.replaceState(null, '', '#session');
-  try { await actions.start(); } catch (error) { toast(error.message); location.replace('#play'); }
+  await startSession(state.sessionIds, '#play');
 }
 
 // ---------- Session ----------
@@ -366,7 +368,8 @@ async function openReview() {
 // known detail (tap, never type), or an open "take a moment" prompt when nothing can be asked.
 let picked = null;       // the option tapped this round ('' = "Not sure")
 async function loadPhoto(id) {
-  current = await api(`/api/photos/${encodeURIComponent(id)}`);
+  // Only a round we actually open consumes a pick. Leaving early keeps the rest.
+  current = await api(`/api/photos/${encodeURIComponent(id)}/play`, {});
   questionIndex = Math.max(0, current.questions.findIndex(q => q.key === current.ask));
   revealed = false;
   picked = null;
@@ -443,6 +446,7 @@ function renderSummary() {
   const results = session.results, total = session.ids.length;
   const n = rating => results.filter(r => r === rating).length;
   const single = total === 1;
+  const more = session.returnTo === '#play' && session.more;
   app.innerHTML = `<section class="session summary">
     <div class="welcome">
       <div class="welcome-art" aria-hidden="true">${icon.spark}</div>
@@ -455,7 +459,8 @@ function renderSummary() {
         <div class="stat"><strong>${n('again')}</strong><span>forgot</span></div>
       </div>` : ''}
       <div class="stack-actions">
-        <button class="btn btn-primary btn-large btn-block" data-action="end">${session.returnTo.startsWith('#memory') ? 'Back to this memory' : 'Done'}</button>
+        ${more ? `<button class="btn btn-primary btn-large btn-block" data-action="start">Play ${more} more</button>` : ''}
+        <button class="btn ${more ? 'btn-secondary' : 'btn-primary btn-large'} btn-block" data-action="end">${session.returnTo.startsWith('#memory/') ? 'Back to this memory' : 'Done'}</button>
         <a class="btn btn-quiet btn-block" href="#memories">Browse your memories</a>
       </div>
     </div>
@@ -464,13 +469,17 @@ function renderSummary() {
 
 async function startSession(ids, returnTo) {
   if (!ids.length) throw new Error('Add a photo first, then come back to play.');
-  session = { ids, index: 0, results: [], returnTo, done: false };
+  const version = routeVersion;
   await loadPhoto(ids[0]);
+  if (version !== routeVersion) return;
+  session = { ids, index: 0, results: [], returnTo, done: false, more: 0 };
   if (parseRoute().name === 'session') await render(); else location.hash = 'session';
 }
 
 async function advance(rating) {
+  const playing = session;
   if (rating) await api(`/api/photos/${encodeURIComponent(current.id)}/review`, { rating });
+  if (session !== playing) return;
   session.results.push(rating || 'skipped');
   session.index++;
   if (session.index >= session.ids.length) {
@@ -478,7 +487,9 @@ async function advance(rating) {
     current = null;
     renderSummary();
     window.scrollTo(0, 0);
-    api('/api/state').then(next => applyState(next)).catch(() => {});
+    api('/api/state').then(next => {
+      if (session === playing) applyState(next, { rerender: true });
+    }).catch(() => {});
     return;
   }
   await loadPhoto(session.ids[session.index]);
@@ -509,11 +520,15 @@ function applyState(next, { rerender = false } = {}) {
       else if (job.state === 'failed') toast('That photo didn’t make it. You can try again.');
     }
   }
-  const snapshot = s => JSON.stringify([s?.photos, s?.jobs, s?.browser, s?.reviews, s?.places, s?.reminders]);
+  const snapshot = s => JSON.stringify([s?.photos, s?.buffer, s?.jobs, s?.browser, s?.reviews, s?.places, s?.reminders]);
   const changed = snapshot(previous) !== snapshot(next);
   state = next;
   const route = parseRoute();
   updateChrome(route);
+  if (rerender && route.name === 'session' && session?.done) {
+    const more = next.buffer.ready ? next.sessionIds.length : 0;
+    if (more !== session.more) { session.more = more; renderSummary(); }
+  }
   if (rerender && changed && ['play', 'memories', 'settings'].includes(route.name) && !document.querySelector('#sheet')?.open && document.activeElement?.id !== 'reminder-time') renderRoute(route);
 }
 
@@ -550,7 +565,11 @@ function schedulePoll(delay) {
 async function poll() {
   if (state && !document.hidden && !polling) {
     polling = true;
-    try { applyState(await api('/api/state'), { rerender: true }); } catch {} finally { polling = false; }
+    const before = state, finished = session?.done;
+    try {
+      const next = await api('/api/state');
+      if (state === before && session?.done === finished) applyState(next, { rerender: true });
+    } catch {} finally { polling = false; }
   }
   schedulePoll();
 }
@@ -559,9 +578,20 @@ async function poll() {
 const actions = {
   retry: () => render(),
   end: () => endSession(),
-  async start() {
-    const pool = due().length ? due() : photos();
-    await startSession(shuffle(pool.map(p => p.id)).slice(0, SESSION_SIZE), '#play');
+  async start(button) {
+    const version = routeVersion;
+    const next = await api('/api/state');
+    if (version !== routeVersion) return;
+    applyState(next);
+    if (button.dataset.practice === 'true') {
+      return startSession(next.practiceIds ?? next.sessionIds, location.hash === '#memories' ? '#memories' : '#play');
+    }
+    if (!next.buffer.ready) {
+      toast('No new photos ready yet. You can practice saved memories.');
+      if (session?.done) endSession(); else renderPlay();
+      return;
+    }
+    await startSession(next.sessionIds, '#play');
   },
   single: button => startSession([button.dataset.id], `#memory/${button.dataset.id}`),
   choose(button) {
